@@ -27,6 +27,22 @@ The full technical architecture, model manifest, Pydantic contracts, and sequent
    - Use `logging.getLogger(__name__)` (no `print()` in library code).
    - Run `uv run pytest` and `uv run ruff check main tests` before committing.
 
+## Pull Requests and Releases
+
+- **Split every task into several small PRs instead of one big PR.** Each PR covers one logical concern (e.g., contracts/config, storage/archive, Colab bridge, a single pipeline stage, or UI wiring) and works on its own with passing tests and lint.
+- **Branch from `master`** (`feat/...`, `fix/...`, `docs/...`, `chore/...`) unless a PR depends on another unmerged PR. If stacking:
+  - Branch from the lower PR's branch, set that branch as the PR's base, and note the stack in the PR description.
+  - When merging the lower PR, do **not** delete its branch before retargeting the stacked PR to `master` (`gh pr edit <n> --base master`), because GitHub closes a PR whose base branch is deleted. Merge the lower PR without `--delete-branch`, retarget, then delete the branch.
+- **Auto-merge every PR into `master` yourself** as soon as it is open and checks pass (`uv run pytest` and `uv run ruff check main tests`). Do not wait for a review or ask first:
+  - `git checkout master && git pull`
+  - Branch, implement, verify (`uv run pytest && uv run ruff check main tests`), commit, push, `gh pr create`
+  - Merge immediately (`gh pr merge <n> --merge --delete-branch`, or omit `--delete-branch` when a stacked PR depends on it), then `git checkout master && git pull`
+  - Merge stacked PRs in order, lowest first.
+  - Report merged PR numbers and a one-line summary for each to the user.
+- **Deploy once at the end** of a task (when Phase 1–2 Space deployment is active), from a clean, up-to-date `master` — never after each intermediate PR.
+
+The GitHub repo is `Kaushik-Paul/manga-anime-studio` (private), default branch `master`.
+
 ## Development Workflow
 
 ```bash
@@ -36,4 +52,3 @@ uv run ruff check main tests
 ```
 
 - Start at **M1** in `PLAN.md` (`main/config.py`, `main/contracts.py`, `main/archive.py`, `main/storage.py`, `main/colab_bridge.py`, `main/scripts/auth_colab_adc.py`, and offline `tests/`).
-- Keep PRs small and focused (one concern per PR), merged sequentially to `master`.
