@@ -206,7 +206,7 @@ def main() -> None:
     parser.add_argument("--stages", type=str, default="s1,s2,s3,s4,s5,s6a,s6b,s7")
     parser.add_argument("--dialogue-backend", type=str, default="echomimic_v3_flash")
     parser.add_argument("--action-backend", type=str, default="wan22_ti2v_5b")
-    parser.add_argument("--tts-backend", type=str, default="qwen_indextts")
+    parser.add_argument("--tts-backend", type=str, default="qwen3_tts_clone")
     parser.add_argument("--vlm-model", type=str, default="qwen25_vl_abliterated")
     parser.add_argument("--resolution-tier", type=str, default="720p", choices=("720p", "480p"))
     parser.add_argument("--ablation-bw", action="store_true")

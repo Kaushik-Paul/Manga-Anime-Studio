@@ -77,6 +77,11 @@ MODEL_MANIFEST: dict[str, ModelSpec] = {
         repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
         est_gb=4.6,
     ),
+    "qwen3_tts_base": ModelSpec(
+        key="qwen3_tts_base",
+        repo_id="Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+        est_gb=4.6,
+    ),
     "indextts_2_5": ModelSpec(
         key="indextts_2_5",
         repo_id="IndexTeam/IndexTTS-2.5",

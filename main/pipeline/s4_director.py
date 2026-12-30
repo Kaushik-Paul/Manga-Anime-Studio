@@ -185,17 +185,22 @@ def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: 
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
 
-    # Use 4-bit NF4 on L4 (24 GB) for fast headroom; native bf16 on A100 (>=40 GB)
+    # Use 4-bit NF4 on <=24 GB (T4/L4); native bf16 on >=40 GB (A100/G4/H100)
     use_4bit = device == "cuda" and vram_gb < 36.0
+    amp_dtype = (
+        torch.bfloat16
+        if (device == "cuda" and torch.cuda.get_device_capability(0)[0] >= 8)
+        else (torch.float16 if device == "cuda" else torch.float32)
+    )
     load_kwargs: dict[str, Any] = {"device_map": "auto", "trust_remote_code": True}
     if use_4bit:
         load_kwargs["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
-            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_compute_dtype=amp_dtype,
             bnb_4bit_quant_type="nf4",
         )
     else:
-        load_kwargs["torch_dtype"] = torch.bfloat16 if device == "cuda" else torch.float32
+        load_kwargs["torch_dtype"] = amp_dtype
 
     if "qwen3" in vlm_model_key:
         from transformers import AutoModelForImageTextToText
