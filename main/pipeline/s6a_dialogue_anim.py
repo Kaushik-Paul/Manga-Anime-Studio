@@ -221,14 +221,31 @@ class EchoMimicV3FlashRunner:
             scheduler=scheduler,
             clip_image_encoder=clip_image_encoder,
         )
+        self.offload = offload
         if offload and torch.cuda.is_available():
-            log.info("Enabling model CPU offload for EchoMimicV3 Flash Pro (fits 24 GB L4 VRAM).")
-            self.pipeline.enable_model_cpu_offload()
+            log.info("Enabling explicit text-encoder offload for EchoMimicV3 Flash Pro (fits 24 GB L4 VRAM).")
+            # Keep WanT5 (11.4 GB) on CPU except during encode_prompt so vae.encode + transformer have >16 GB free
+            self.pipeline.text_encoder.to("cpu")
+            self.pipeline.vae.to(self.device)
+            self.pipeline.clip_image_encoder.to(self.device)
+            self.pipeline.transformer.to(self.device)
+            orig_encode_prompt = self.pipeline.encode_prompt
+
+            def _offloaded_encode_prompt(*ep_args, **ep_kwargs):
+                self.pipeline.text_encoder.to(self.device)
+                try:
+                    return orig_encode_prompt(*ep_args, **ep_kwargs)
+                finally:
+                    self.pipeline.text_encoder.to("cpu")
+                    torch.cuda.empty_cache()
+
+            self.pipeline.encode_prompt = _offloaded_encode_prompt
         else:
             self.pipeline.to(device=self.device)
 
-        coefficients = get_teacache_coefficients(str(base_model_dir))
+        coefficients = get_teacache_coefficients("Wan2.1-Fun-V1.1-1.3B-InP")
         if coefficients is not None:
+            log.info("Enabling TeaCache on EchoMimicV3 Flash Pro (threshold=0.1, skip=5).")
             self.pipeline.transformer.enable_teacache(coefficients, 8, 0.1, num_skip_start_steps=5, offload=False)
         self.vae = vae
 
@@ -253,10 +270,11 @@ class EchoMimicV3FlashRunner:
         from src.utils import get_image_to_video_latent2, save_videos_grid  # type: ignore[import-not-found]
 
         fps = panel.target_fps
+        eff_sample_size = (640, 640) if self.offload else sample_size
         ref_image = Image.open(img_path).convert("RGB")
         w, h = ref_image.size
         ori_a = w * h
-        default_a = sample_size[0] * sample_size[1]
+        default_a = eff_sample_size[0] * eff_sample_size[1]
         if default_a < ori_a:
             ratio_a = math.sqrt(ori_a / float(default_a))
             sh, sw = int(h / ratio_a // 16 * 16), int(w / ratio_a // 16 * 16)
