@@ -336,6 +336,49 @@ class ColabBridge:
         )
         return session_name, acc_name
 
+    def _poll_via_contents(self, session_id: str, log_offset: int) -> dict[str, Any]:
+        """Poll worker log/status and touch heartbeat via HTTPS Jupyter Contents REST API (no WebSocket)."""
+        from colab_cli.contents import ContentsClient  # type: ignore[import-not-found]
+        from colab_cli.state import StateStore  # type: ignore[import-not-found]
+
+        sess = StateStore(str(self._config_path)).get(session_id)
+        cc = ContentsClient(sess)
+        hb_b64 = base64.b64encode(str(time.time()).encode("utf-8")).decode("ascii")
+        cc._request(
+            "PUT",
+            "/content/space_heartbeat.ts",
+            json_data={
+                "name": "space_heartbeat.ts",
+                "path": "/content/space_heartbeat.ts",
+                "type": "file",
+                "format": "base64",
+                "content": hb_b64,
+                "chunk": 1,
+            },
+        )
+        chunk = ""
+        new_offset = log_offset
+        try:
+            data = cc._request("GET", "/content/worker.log", params={"content": "1", "format": "base64"})
+            raw_bytes = (
+                base64.b64decode(data.get("content", ""))
+                if data.get("format") == "base64"
+                else str(data.get("content", "")).encode("utf-8")
+            )
+            if len(raw_bytes) > log_offset:
+                slice_bytes = raw_bytes[log_offset : min(len(raw_bytes), log_offset + 32768)]
+                chunk = slice_bytes.decode("utf-8", errors="replace")
+                new_offset = log_offset + len(slice_bytes)
+        except FileNotFoundError:
+            pass
+        status = None
+        try:
+            st_data = cc._request("GET", "/content/worker.status", params={"content": "1"})
+            status = str(st_data.get("content", "")).strip() or None
+        except FileNotFoundError:
+            pass
+        return {"offset": new_offset, "chunk": chunk, "status": status}
+
     def list_sessions_text(self) -> str:
         proc = self._run_cli(["sessions"], timeout=45.0, check=False)
         return f"{proc.stdout}\n{proc.stderr}".strip()
@@ -569,26 +612,24 @@ if log_p.is_file():
 status = status_p.read_text().strip() if status_p.is_file() else None
 print("__POLL_JSON__:" + json.dumps({{"offset": new_offset, "chunk": chunk, "status": status}}))
 """
-                    try:
-                        poll_out = self.exec_python(
-                            session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec
-                        )
-                    except Exception as poll_exc:
-                        if attach_server:
+                    payload: dict[str, Any] = {}
+                    if attach_server:
+                        try:
+                            payload = self._poll_via_contents(session_id, log_offset)
+                        except Exception as poll_exc:
                             log.warning(
-                                "Poll error on attached server (%s); refreshing token and retrying...",
+                                "REST poll error on attached server (%s); refreshing token and retrying...",
                                 poll_exc,
                             )
                             self.attach_active_server_session(preferred_gpu=gpu, session_name=session_id)
-                            poll_out = self.exec_python(
-                                session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec
-                            )
-                        else:
-                            raise
-                    payload: dict[str, Any] = {}
-                    for line in poll_out.splitlines():
-                        if line.startswith("__POLL_JSON__:"):
-                            payload = json.loads(line.split("__POLL_JSON__:", 1)[1])
+                            payload = self._poll_via_contents(session_id, log_offset)
+                    else:
+                        poll_out = self.exec_python(
+                            session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec
+                        )
+                        for line in poll_out.splitlines():
+                            if line.startswith("__POLL_JSON__:"):
+                                payload = json.loads(line.split("__POLL_JSON__:", 1)[1])
                     log_offset = int(payload.get("offset", log_offset))
                     chunk = str(payload.get("chunk", ""))
                     if chunk:
