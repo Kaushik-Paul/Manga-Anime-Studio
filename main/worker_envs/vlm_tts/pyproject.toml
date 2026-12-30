@@ -1,0 +1,26 @@
+[project]
+name = "studio-vlm-tts"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.5.1,<2.9",
+    "torchaudio>=2.5.1",
+    "torchvision>=0.20.1",
+    "transformers>=4.49,<5.0",
+    "huggingface-hub>=0.34",
+    "accelerate>=1.0",
+    "bitsandbytes>=0.44",
+    "qwen-vl-utils>=0.0.10",
+    "qwen-tts>=0.1.0",
+    "pydantic>=2.10",
+    "Pillow>=10.0",
+    "numpy>=1.26,<2.3",
+    "soundfile>=0.12",
+    "librosa>=0.10",
+    "einops>=0.8",
+    "omegaconf>=2.3",
+    "tiktoken>=0.7",
+    "sentencepiece>=0.2",
+    "WeTextProcessing>=1.0; sys_platform == 'linux'",
+    "pyloudnorm>=0.1.1",
+]
