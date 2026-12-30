@@ -6,6 +6,7 @@ set -euo pipefail
 GROUP="${1:-all}"
 ENV_ROOT="${ENV_ROOT:-/content/envs}"
 STUDIO_ROOT="${STUDIO_ROOT:-/content/studio}"
+unset UV_SYSTEM_PYTHON
 export UV_LINK_MODE=copy
 
 if ! command -v uv >/dev/null 2>&1; then

@@ -180,6 +180,46 @@ def _detect_bubbles_rtdetr(
     return bubbles, text_free
 
 
+def _inpaint_lama_onnx(session, crop_rgb: np.ndarray, crop_mask: np.ndarray, max_side: int = 1024) -> np.ndarray:
+    """Inpaint RGB crop using manga-tuned LaMa ONNX (`ogkalu/lama-manga-onnx-dynamic`)."""
+    h, w = crop_mask.shape
+    scale = min(1.0, max_side / float(max(h, w)))
+    if scale < 1.0:
+        size = (max(1, int(w * scale)), max(1, int(h * scale)))
+        small = cv2.resize(crop_rgb, size, interpolation=cv2.INTER_AREA)
+        small_mask = cv2.resize(crop_mask, size, interpolation=cv2.INTER_NEAREST)
+    else:
+        small, small_mask = crop_rgb, crop_mask
+
+    sh, sw = small_mask.shape
+    pad_h, pad_w = (-sh) % 8, (-sw) % 8
+    padded_rgb = np.pad(small, ((0, pad_h), (0, pad_w), (0, 0)), mode="symmetric")
+    padded_mask = np.pad(small_mask, ((0, pad_h), (0, pad_w)), mode="symmetric")
+
+    image_in = padded_rgb.transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+    mask_in = (padded_mask > 127).astype(np.float32)[None, None]
+    inputs = session.get_inputs()
+    out = session.run(None, {inputs[0].name: image_in, inputs[1].name: mask_in})[0]
+    out = np.clip(out[0].transpose(1, 2, 0) * 255.0, 0, 255).astype(np.uint8)[:sh, :sw]
+    if scale < 1.0:
+        out = cv2.resize(out, (w, h), interpolation=cv2.INTER_CUBIC)
+    keep = (crop_mask > 127)[..., None]
+    return np.where(keep, out, crop_rgb)
+
+
+def _load_lama_onnx_session():
+    import onnxruntime as ort  # type: ignore[import-not-found]
+
+    from main.worker_envs.download_weights import ensure_model
+
+    model_dir = ensure_model("lama_manga")
+    onnx_path = model_dir / "lama-manga-dynamic.onnx"
+    sess_opts = ort.SessionOptions()
+    sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    return ort.InferenceSession(str(onnx_path), sess_options=sess_opts, providers=providers)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 2: Speech-bubble mask refinement and LaMa inpainting.")
     parser.add_argument("--manifest", type=Path, required=True)
@@ -206,11 +246,9 @@ def main() -> None:
         processor = AutoImageProcessor.from_pretrained("ogkalu/comic-text-and-bubble-detector")
         model = AutoModelForObjectDetection.from_pretrained("ogkalu/comic-text-and-bubble-detector").to(device).eval()
         try:
-            from simple_lama_inpainting import SimpleLama
-
-            lama = SimpleLama()
+            lama = _load_lama_onnx_session()
         except Exception as exc:
-            log.warning("SimpleLama unavailable (%s); falling back to OpenCV Telea inpainting.", exc)
+            log.warning("LaMa ONNX unavailable (%s); falling back to OpenCV Telea inpainting.", exc)
 
     for panel in manifest.panels:
         raw_img = Image.open(args.work_dir / panel.raw_crop_path).convert("RGB")
@@ -235,13 +273,8 @@ def main() -> None:
         else:
             healed_arr = rgb_arr.copy()
             for x1, y1, x2, y2 in compute_context_boxes(mask, rgb_arr.shape[:2]):
-                crop_img = Image.fromarray(rgb_arr[y1:y2, x1:x2])
-                crop_mask = Image.fromarray(mask[y1:y2, x1:x2])
-                patch = np.asarray(lama(crop_img, crop_mask).convert("RGB"))
-                if patch.shape[:2] != (y2 - y1, x2 - x1):
-                    patch = cv2.resize(patch, (x2 - x1, y2 - y1), interpolation=cv2.INTER_LINEAR)
-                keep = mask[y1:y2, x1:x2] > 0
-                healed_arr[y1:y2, x1:x2][keep] = patch[keep]
+                healed_crop = _inpaint_lama_onnx(lama, rgb_arr[y1:y2, x1:x2], mask[y1:y2, x1:x2])
+                healed_arr[y1:y2, x1:x2] = healed_crop
 
         clean_rel = f"cleaned/{panel.panel_id}.png"
         Image.fromarray(healed_arr).save(args.work_dir / clean_rel)
@@ -250,7 +283,7 @@ def main() -> None:
     save_manifest_atomic(manifest, args.manifest)
 
     meta: dict = {
-        "model_variant": "fake_inpaint" if args.fake else ("rtdetr+lama" if lama is not None else "rtdetr+telea"),
+        "model_variant": "fake_inpaint" if args.fake else ("rtdetr+lama_onnx" if lama is not None else "rtdetr+telea"),
         "panels_processed": len(manifest.panels),
     }
     if not args.fake:

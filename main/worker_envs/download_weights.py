@@ -40,8 +40,8 @@ MODEL_MANIFEST: dict[str, ModelSpec] = {
     ),
     "lama_manga": ModelSpec(
         key="lama_manga",
-        repo_id="dreMaz/AnimeMangaInpainting",
-        allow_patterns=("lama_large_512px.ckpt",),
+        repo_id="ogkalu/lama-manga-onnx-dynamic",
+        allow_patterns=("lama-manga-dynamic.onnx",),
         est_gb=0.25,
     ),
     "cobra": ModelSpec(
