@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,41 @@ _REFUSAL_PHRASES = (
 
 _VALID_SCENES = {"single_speaker", "multi_speaker", "offscreen_dialogue", "pure_action", "transition_pair"}
 _VALID_CAMERAS = {"static", "push_in", "pull_out", "pan_lr", "pan_tb", "shake"}
+_SFX_CAPTION_WORDS = {
+    "twitch",
+    "bow",
+    "pant",
+    "pant pant",
+    "thump",
+    "thud",
+    "rustle",
+    "clench",
+    "squeeze",
+    "drip",
+    "splash",
+    "bam",
+    "slam",
+    "creak",
+    "shake",
+    "shiver",
+    "gasp",
+    "gulp",
+    "grab",
+    "pat",
+    "tap",
+    "click",
+    "bump",
+    "slide",
+    "whoosh",
+    "boom",
+}
+
+
+def is_visual_sfx_caption(text: str) -> bool:
+    """Detect short manga sound-effect captions that should become foley rather than spoken TTS."""
+    norm = re.sub(r"[^a-z\s]", "", text.lower()).strip()
+    norm = " ".join(norm.split())
+    return norm in _SFX_CAPTION_WORDS
 
 
 def load_voice_archetypes() -> dict[str, Any]:
@@ -133,12 +169,16 @@ def apply_director_payload(panel: PanelRecord, payload: dict[str, Any] | None, m
                     manifest.characters[cid].gender_hint = g
 
         lines_by_id = {ln.line_id: ln for ln in panel.dialogue_lines}
+        sfx_only_ids: set[str] = set()
         for item in payload.get("lines") or []:
             if not isinstance(item, dict):
                 continue
             lid = str(item.get("line_id", ""))
             target = lines_by_id.get(lid)
             if target is None:
+                continue
+            if item.get("is_sfx_only") is True:
+                sfx_only_ids.add(lid)
                 continue
             spoken = str(item.get("spoken_text", "")).strip()
             if spoken:
@@ -151,6 +191,26 @@ def apply_director_payload(panel: PanelRecord, payload: dict[str, Any] | None, m
                 target.emo_text = emo_txt
             if "duration_factor" in item:
                 target.duration_factor = max(0.5, min(2.0, float(item["duration_factor"])))
+
+        if sfx_only_ids:
+            panel.dialogue_lines = [ln for ln in panel.dialogue_lines if ln.line_id not in sfx_only_ids]
+
+    # Heuristic guard: strip pure visual SFX captions even if VLM JSON failed or missed them
+    kept_lines = []
+    extra_sfx: list[str] = []
+    for line in panel.dialogue_lines:
+        if not line.spoken_text:
+            line.spoken_text = clean_manga_ocr_text(line.raw_ocr_text)
+        if is_visual_sfx_caption(line.spoken_text or line.raw_ocr_text):
+            extra_sfx.append((line.spoken_text or line.raw_ocr_text).lower())
+        else:
+            kept_lines.append(line)
+    panel.dialogue_lines = kept_lines
+    if extra_sfx:
+        extra_str = ", ".join(dict.fromkeys(extra_sfx))
+        panel.sfx_prompt = f"{panel.sfx_prompt}, {extra_str}" if panel.sfx_prompt else extra_str
+    if not panel.dialogue_lines and panel.scene_type in {"single_speaker", "multi_speaker", "offscreen_dialogue"}:
+        panel.scene_type = "pure_action"
 
     # Fallback defaults when fields are missing
     if not panel.visual_motion_prompt:
@@ -166,9 +226,6 @@ def apply_director_payload(panel: PanelRecord, payload: dict[str, Any] | None, m
             )
     if not panel.sfx_prompt:
         panel.sfx_prompt = "soft indoor ambience, subtle fabric rustle"
-    for line in panel.dialogue_lines:
-        if not line.spoken_text:
-            line.spoken_text = clean_manga_ocr_text(line.raw_ocr_text)
 
 
 def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: str) -> dict[str, Any]:
@@ -177,6 +234,7 @@ def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: 
 
     from main.worker_envs.download_weights import ensure_model
 
+    t_setup_start = time.perf_counter()
     model_dir = ensure_model(vlm_model_key)
     system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
 
@@ -211,6 +269,7 @@ def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: 
 
         model = Qwen2_5_VLForConditionalGeneration.from_pretrained(str(model_dir), **load_kwargs).eval()
     processor = AutoProcessor.from_pretrained(str(model_dir), trust_remote_code=True)
+    setup_sec = round(time.perf_counter() - t_setup_start, 2)
 
     refusals = 0
     for panel in manifest.panels:
@@ -246,7 +305,7 @@ def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: 
         prompt_text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = processor(text=[prompt_text], images=[pil_img], padding=True, return_tensors="pt").to(model.device)
         with torch.no_grad():
-            gen_ids = model.generate(**inputs, max_new_tokens=512, do_sample=False)
+            gen_ids = model.generate(**inputs, max_new_tokens=1024, do_sample=False)
         trimmed = [out[len(inp) :] for inp, out in zip(inputs.input_ids, gen_ids, strict=True)]
         raw_out = processor.batch_decode(trimmed, skip_special_tokens=True)[0]
 
@@ -263,6 +322,7 @@ def _run_vlm_director(manifest: ChapterManifest, work_dir: Path, vlm_model_key: 
     return {
         "model_variant": f"{vlm_model_key}{'_nf4' if use_4bit else '_bf16'}",
         "panels_processed": len(manifest.panels),
+        "setup_time_sec": setup_sec,
         "peak_vram_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if device == "cuda" else 0.0,
         "peak_vram_reserved_gb": round(torch.cuda.max_memory_reserved() / 1e9, 2) if device == "cuda" else 0.0,
         "notes": f"vlm_refusals={refusals}/{len(manifest.panels)}",

@@ -13,7 +13,10 @@ import argparse
 import gc
 import json
 import logging
+import shutil
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 from main.contracts import PanelRecord, load_manifest, save_manifest_atomic
@@ -90,10 +93,11 @@ def _run_wan22_s2v_panel(
     if not gen_py.is_file():
         raise FileNotFoundError(f"Wan2.2 repo not bootstrapped at {gen_py}")
     w, h = panel.target_resolution
-    # Wan2.2 S2V supports 480p/720p sizes like 832*480 or 1024*704
-    size_arg = f"{min(w, 1024)}*{min(h, 704)}" if w >= h else f"{min(w, 704)}*{min(h, 1024)}"
+    size_arg = "1024*704" if w >= h else "704*1024"
+    if offload:
+        size_arg = "832*480" if w >= h else "480*832"
     cmd = [
-        "python3",
+        sys.executable,
         str(gen_py),
         "--task",
         "s2v-14B",
@@ -107,12 +111,15 @@ def _run_wan22_s2v_panel(
         str(audio_path),
         "--prompt",
         panel.visual_motion_prompt or "2D cel-shaded anime character speaking expressively",
+        "--sample_steps",
+        "20",
+        "--start_from_ref",
         "--save_file",
         str(out_mp4),
     ]
     if offload:
-        cmd.extend(["--offload_model", "True", "--convert_model_dtype"])
-    subprocess.run(cmd, check=True)
+        cmd.extend(["--offload_model", "True", "--convert_model_dtype", "--t5_cpu"])
+    subprocess.run(cmd, cwd=str(gen_py.parent), check=True)
     return out_mp4
 
 
@@ -122,15 +129,19 @@ def _run_echomimic_v3_panel(
     audio_path: Path,
     out_mp4: Path,
     weights_dir: Path,
+    base_model_dir: Path,
+    wav2vec_dir: Path,
 ) -> Path:
-    """Invoke EchoMimicV3 Flash Pro inference script if installed in /content/vendor/echomimic_v3."""
+    """Invoke EchoMimicV3 Flash Pro (`infer_flash.py`) matching upstream `run_flash.sh`."""
     repo = Path("/content/vendor/echomimic_v3")
-    infer_candidates = [repo / "infer_flash_pro.py", repo / "infer.py", repo / "app.py"]
-    infer_script = next((p for p in infer_candidates if p.is_file()), None)
-    if infer_script is None:
-        raise FileNotFoundError(f"EchoMimicV3 inference script not found under {repo}")
+    infer_script = repo / "infer_flash.py"
+    if not infer_script.is_file():
+        raise FileNotFoundError(f"EchoMimicV3 infer_flash.py not found under {repo}")
+    save_dir = out_mp4.parent / f"_em3_{panel.panel_id}"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    transformer_path = weights_dir / "echomimicv3-flash-pro" / "diffusion_pytorch_model.safetensors"
     cmd = [
-        "python3",
+        sys.executable,
         str(infer_script),
         "--image_path",
         str(img_path),
@@ -138,14 +149,40 @@ def _run_echomimic_v3_panel(
         str(audio_path),
         "--prompt",
         panel.visual_motion_prompt or "2D anime character talking naturally, crisp ink lines",
-        "--model_dir",
-        str(weights_dir),
-        "--output_path",
-        str(out_mp4),
         "--num_inference_steps",
         "8",
+        "--config_path",
+        "config/config.yaml",
+        "--model_name",
+        str(base_model_dir),
+        "--transformer_path",
+        str(transformer_path),
+        "--save_path",
+        str(save_dir),
+        "--wav2vec_model_dir",
+        str(wav2vec_dir),
+        "--sampler_name",
+        "Flow_Unipc",
+        "--video_length",
+        str(min(panel.target_frames, 121)),
+        "--guidance_scale",
+        "6.0",
+        "--audio_guidance_scale",
+        "3.0",
+        "--enable_teacache",
+        "--weight_dtype",
+        "bfloat16",
+        "--sample_size",
+        "768",
+        "768",
+        "--fps",
+        "24",
     ]
     subprocess.run(cmd, cwd=str(repo), check=True)
+    produced = sorted(save_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not produced:
+        raise FileNotFoundError(f"EchoMimicV3 produced no .mp4 under {save_dir}")
+    shutil.copyfile(produced[0], out_mp4)
     return out_mp4
 
 
@@ -181,11 +218,15 @@ def main() -> None:
 
     peak_alloc = 0.0
     peak_res = 0.0
+    setup_sec = 0.0
     oom_recovered = False
     weights_dir: Path | None = None
+    em3_base_dir: Path | None = None
+    em3_wav2vec_dir: Path | None = None
     offload = True
 
     if not args.fake and args.backend != "kenburns_fallback":
+        t_setup = time.perf_counter()
         import torch
 
         from main.worker_envs.download_weights import ensure_model
@@ -200,6 +241,10 @@ def main() -> None:
             "longcat_avatar_1_6": "longcat_avatar_int8",
         }
         weights_dir = ensure_model(key_map[args.backend])
+        if args.backend == "echomimic_v3_flash":
+            em3_base_dir = ensure_model("wan21_fun_1_3b_inp")
+            em3_wav2vec_dir = ensure_model("chinese_wav2vec2_base")
+        setup_sec = round(time.perf_counter() - t_setup, 2)
 
     rendered = 0
     for panel in dialogue_panels:
@@ -223,8 +268,21 @@ def main() -> None:
             try:
                 if args.backend == "wan22_s2v_14b" and weights_dir is not None:
                     _run_wan22_s2v_panel(panel, img_abs, audio_abs, out_abs, weights_dir, offload=offload)
-                elif args.backend == "echomimic_v3_flash" and weights_dir is not None:
-                    _run_echomimic_v3_panel(panel, img_abs, audio_abs, out_abs, weights_dir)
+                elif (
+                    args.backend == "echomimic_v3_flash"
+                    and weights_dir is not None
+                    and em3_base_dir is not None
+                    and em3_wav2vec_dir is not None
+                ):
+                    _run_echomimic_v3_panel(
+                        panel,
+                        img_abs,
+                        audio_abs,
+                        out_abs,
+                        weights_dir,
+                        em3_base_dir,
+                        em3_wav2vec_dir,
+                    )
                 else:
                     raise NotImplementedError(f"Adapter {args.backend} requires remote vendor runner; using fallback")
                 panel.dialogue_backend_used = args.backend
@@ -261,6 +319,7 @@ def main() -> None:
     meta = {
         "model_variant": "fake_kenburns" if args.fake else args.backend,
         "panels_processed": rendered,
+        "setup_time_sec": setup_sec,
         "peak_vram_allocated_gb": peak_alloc,
         "peak_vram_reserved_gb": peak_res,
         "oom_recovered": oom_recovered,

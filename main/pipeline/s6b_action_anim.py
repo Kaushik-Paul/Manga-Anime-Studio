@@ -14,6 +14,7 @@ import argparse
 import gc
 import json
 import logging
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -33,15 +34,20 @@ def _load_wan22_pipeline(backend: str):
 
     vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9 if torch.cuda.is_available() else 0.0
     use_offload = vram_gb < 44.0
+    amp_dtype = (
+        torch.bfloat16
+        if (torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8)
+        else torch.float16
+    )
 
     if backend == "wan22_ti2v_5b":
         model_dir = ensure_model("wan22_ti2v_5b")
-        pipe = WanImageToVideoPipeline.from_pretrained(str(model_dir), torch_dtype=torch.bfloat16)
-        steps = 28
+        pipe = WanImageToVideoPipeline.from_pretrained(str(model_dir), torch_dtype=amp_dtype)
+        steps = 24
         guidance = 5.0
     elif backend in {"wan22_i2v_a14b_lightx2v", "wan22_i2v_a14b"}:
         model_dir = ensure_model("wan22_i2v_a14b")
-        pipe = WanImageToVideoPipeline.from_pretrained(str(model_dir), torch_dtype=torch.bfloat16)
+        pipe = WanImageToVideoPipeline.from_pretrained(str(model_dir), torch_dtype=amp_dtype)
         if backend == "wan22_i2v_a14b_lightx2v":
             lora_dir = ensure_model("wan22_lightx2v_loras")
             high_lora = next(lora_dir.glob("*high_noise*.safetensors"))
@@ -99,15 +105,18 @@ def main() -> None:
     steps = 28
     guidance = 5.0
     oom_recovered = False
+    setup_sec = 0.0
     peak_alloc = 0.0
     peak_res = 0.0
 
     if not args.fake and args.backend != "kenburns_fallback":
+        t_setup = time.perf_counter()
         import torch
 
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         pipe, steps, guidance = _load_wan22_pipeline(args.backend)
+        setup_sec = round(time.perf_counter() - t_setup, 2)
 
     rendered = 0
     for panel in targets:
@@ -140,7 +149,7 @@ def main() -> None:
                         negative_prompt=panel.negative_motion_prompt,
                         width=w,
                         height=h,
-                        num_frames=panel.target_frames,
+                        num_frames=min(panel.target_frames, 121),
                         num_inference_steps=steps,
                         guidance_scale=guidance,
                     )
@@ -187,6 +196,7 @@ def main() -> None:
     meta = {
         "model_variant": "fake_kenburns" if args.fake else args.backend,
         "panels_processed": rendered,
+        "setup_time_sec": setup_sec,
         "peak_vram_allocated_gb": peak_alloc,
         "peak_vram_reserved_gb": peak_res,
         "oom_recovered": oom_recovered,

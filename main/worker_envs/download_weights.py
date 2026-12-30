@@ -93,6 +93,17 @@ MODEL_MANIFEST: dict[str, ModelSpec] = {
         allow_patterns=("echomimicv3-flash-pro/*", "README.md"),
         est_gb=3.8,
     ),
+    "wan21_fun_1_3b_inp": ModelSpec(
+        key="wan21_fun_1_3b_inp",
+        repo_id="alibaba-pai/Wan2.1-Fun-V1.1-1.3B-InP",
+        est_gb=19.8,
+    ),
+    "chinese_wav2vec2_base": ModelSpec(
+        key="chinese_wav2vec2_base",
+        repo_id="TencentGameMate/chinese-wav2vec2-base",
+        allow_patterns=("*.json", "*.safetensors", "*.bin", "*.txt"),
+        est_gb=0.5,
+    ),
     "wan22_ti2v_5b": ModelSpec(
         key="wan22_ti2v_5b",
         repo_id="Wan-AI/Wan2.2-TI2V-5B-Diffusers",
