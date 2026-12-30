@@ -65,6 +65,7 @@ def _sample_video_first_last(video_path: Path) -> tuple[Image.Image, Image.Image
 
 def _eval_whisper_wer(manifest, work_dir: Path) -> dict[str, Any]:
     try:
+        import librosa  # type: ignore[import-not-found]
         import torch
         from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
@@ -76,7 +77,9 @@ def _eval_whisper_wer(manifest, work_dir: Path) -> dict[str, Any]:
             for ln in panel.dialogue_lines:
                 if not ln.audio_path or not (work_dir / ln.audio_path).is_file():
                     continue
-                segments, _ = model.transcribe(str(work_dir / ln.audio_path), beam_size=3)
+                # Decode via librosa to 16 kHz mono float32 to avoid PyAV 19 `metadata_errors` incompatibility
+                audio_np, _ = librosa.load(str(work_dir / ln.audio_path), sr=16000, mono=True)
+                segments, _ = model.transcribe(audio_np.astype(np.float32), beam_size=3)
                 hyp = " ".join(s.text.strip() for s in segments).strip()
                 ref = ln.spoken_text or ln.raw_ocr_text
                 per_line.append({"line_id": ln.line_id, "ref": ref, "hyp": hyp, "wer": word_error_rate(ref, hyp)})
