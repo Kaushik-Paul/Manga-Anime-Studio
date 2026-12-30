@@ -1,0 +1,86 @@
+{
+  "archetypes": [
+    {
+      "id": "warm_oneesan",
+      "gender": "female",
+      "label": "Warm Mature Onee-san",
+      "voice_prompt": "Warm, smooth, slightly breathy adult Japanese-anime woman in her late 20s, gentle teasing cadence, clear studio voice acting, intimate close microphone."
+    },
+    {
+      "id": "bright_heroine",
+      "gender": "female",
+      "label": "Expressive Young Heroine",
+      "voice_prompt": "Clear, energetic young anime woman in her early 20s, crisp articulation, emotionally expressive pitch shifts, clean studio dubbing."
+    },
+    {
+      "id": "shy_soft_female",
+      "gender": "female",
+      "label": "Soft Shy Female",
+      "voice_prompt": "Soft, delicate, slightly hesitant young anime female voice, airy timbre, vulnerable and tender emotional delivery, studio quality."
+    },
+    {
+      "id": "cool_alto_female",
+      "gender": "female",
+      "label": "Cool Composed Alto",
+      "voice_prompt": "Low-pitched, poised, confident adult anime woman with cool restrained delivery, crisp consonants, dramatic anime studio mic."
+    },
+    {
+      "id": "fiery_tsundere",
+      "gender": "female",
+      "label": "Fiery Sharp Female",
+      "voice_prompt": "Sharp, spirited young anime woman, snappy cadence, bright upper register with punchy emphasis, clear anime dub quality."
+    },
+    {
+      "id": "motherly_gentle",
+      "gender": "female",
+      "label": "Gentle Motherly Alto",
+      "voice_prompt": "Rich, comforting, affectionate mature woman in her 30s, smooth warm resonance, slow soothing anime cadence, clean studio audio."
+    },
+    {
+      "id": "young_protagonist_male",
+      "gender": "male",
+      "label": "Earnest Young Male",
+      "voice_prompt": "Youthful earnest anime male protagonist in his late teens to early 20s, bright mid-tenor timbre, natural conversational energy, clean studio dub."
+    },
+    {
+      "id": "deep_confident_male",
+      "gender": "male",
+      "label": "Deep Confident Baritone",
+      "voice_prompt": "Deep, resonant, calm adult anime male baritone, authoritative steady pacing, smooth close-mic studio voice acting."
+    },
+    {
+      "id": "rough_antagonist_male",
+      "gender": "male",
+      "label": "Gruff Intense Male",
+      "voice_prompt": "Slightly raspy, intense adult anime male voice with sharp dramatic edge and gravelly texture, crisp studio recording."
+    },
+    {
+      "id": "gentle_tenor_male",
+      "gender": "male",
+      "label": "Gentle Soft Male",
+      "voice_prompt": "Soft, warm young adult male tenor, polite and empathetic tone, subtle breathiness, clean studio dubbing."
+    },
+    {
+      "id": "energetic_friend_male",
+      "gender": "male",
+      "label": "Upbeat Comic Relief Male",
+      "voice_prompt": "Lively, animated young male voice with quick playful rhythm and bright tone, clean anime studio dubbing."
+    },
+    {
+      "id": "cinematic_narrator",
+      "gender": "narrator",
+      "label": "Cinematic Anime Narrator",
+      "voice_prompt": "Measured, resonant, atmospheric anime narrator with calm neutral-warm voice, smooth cinematic pacing, crisp broadcast studio quality."
+    }
+  ],
+  "emotion_presets": {
+    "calm": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.85],
+    "happy": [0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.1],
+    "angry": [0.0, 0.9, 0.0, 0.0, 0.1, 0.0, 0.1, 0.0],
+    "sad": [0.0, 0.0, 0.85, 0.0, 0.0, 0.35, 0.0, 0.0],
+    "afraid": [0.0, 0.0, 0.1, 0.85, 0.0, 0.0, 0.25, 0.0],
+    "flustered": [0.15, 0.1, 0.0, 0.25, 0.0, 0.0, 0.65, 0.0],
+    "intimate_soft": [0.25, 0.0, 0.0, 0.1, 0.0, 0.2, 0.1, 0.55],
+    "surprised": [0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 0.9, 0.0]
+  }
+}
