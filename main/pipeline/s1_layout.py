@@ -139,7 +139,8 @@ def _run_magiv2_layout(
         ocr_strings = res.get("ocr") or [""] * len(raw_texts)
         is_essential = res.get("is_essential_text") or [True] * len(raw_texts)
         raw_chars = res.get("characters") or []
-        char_names = res.get("character_names") or [f"char_{i + 1:02d}" for i in range(len(raw_chars))]
+        cluster_labels = res.get("character_cluster_labels") or list(range(len(raw_chars)))
+        char_names = res.get("character_names") or []
         t2c_links = res.get("text_character_associations") or []
         text_to_char_idx = {int(t_idx): int(c_idx) for t_idx, c_idx in t2c_links}
 
@@ -169,8 +170,12 @@ def _run_magiv2_layout(
                 c_idx = text_to_char_idx.get(t_idx)
                 speaker_body_rel: list[int] | None = None
                 if c_idx is not None and 0 <= c_idx < len(raw_chars):
-                    raw_name = str(char_names[c_idx]).strip() or f"char_{c_idx + 1:02d}"
-                    cluster_id = raw_name if raw_name.startswith("char_") else f"char_{raw_name}"
+                    named = str(char_names[c_idx]).strip() if c_idx < len(char_names) else ""
+                    if named and named.lower() != "other":
+                        cluster_id = named if named.startswith("char_") else f"char_{named}"
+                    else:
+                        lbl = int(cluster_labels[c_idx]) if c_idx < len(cluster_labels) else c_idx
+                        cluster_id = f"char_{lbl + 1:02d}"
                     c_box = _clip_box(raw_chars[c_idx], w, h)
                     if _box_center_inside(c_box, p_box):
                         speaker_body_rel = _relative_box(c_box, p_box)
