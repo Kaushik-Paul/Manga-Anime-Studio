@@ -13,7 +13,6 @@ import argparse
 import gc
 import json
 import logging
-import shutil
 import subprocess
 import sys
 import time
@@ -123,67 +122,215 @@ def _run_wan22_s2v_panel(
     return out_mp4
 
 
-def _run_echomimic_v3_panel(
-    panel: PanelRecord,
-    img_path: Path,
-    audio_path: Path,
-    out_mp4: Path,
-    weights_dir: Path,
-    base_model_dir: Path,
-    wav2vec_dir: Path,
-) -> Path:
-    """Invoke EchoMimicV3 Flash Pro (`infer_flash.py`) matching upstream `run_flash.sh`."""
-    repo = Path("/content/vendor/echomimic_v3")
-    infer_script = repo / "infer_flash.py"
-    if not infer_script.is_file():
-        raise FileNotFoundError(f"EchoMimicV3 infer_flash.py not found under {repo}")
-    save_dir = out_mp4.parent / f"_em3_{panel.panel_id}"
-    save_dir.mkdir(parents=True, exist_ok=True)
-    transformer_path = weights_dir / "echomimicv3-flash-pro" / "diffusion_pytorch_model.safetensors"
-    cmd = [
-        sys.executable,
-        str(infer_script),
-        "--image_path",
-        str(img_path),
-        "--audio_path",
-        str(audio_path),
-        "--prompt",
-        panel.visual_motion_prompt or "2D anime character talking naturally, crisp ink lines",
-        "--num_inference_steps",
-        "8",
-        "--config_path",
-        "config/config.yaml",
-        "--model_name",
-        str(base_model_dir),
-        "--transformer_path",
-        str(transformer_path),
-        "--save_path",
-        str(save_dir),
-        "--wav2vec_model_dir",
-        str(wav2vec_dir),
-        "--sampler_name",
-        "Flow_Unipc",
-        "--video_length",
-        str(min(panel.target_frames, 121)),
-        "--guidance_scale",
-        "6.0",
-        "--audio_guidance_scale",
-        "3.0",
-        "--enable_teacache",
-        "--weight_dtype",
-        "bfloat16",
-        "--sample_size",
-        "768",
-        "768",
-        "--fps",
-        "24",
-    ]
-    subprocess.run(cmd, cwd=str(repo), check=True)
-    produced = sorted(save_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not produced:
-        raise FileNotFoundError(f"EchoMimicV3 produced no .mp4 under {save_dir}")
-    shutil.copyfile(produced[0], out_mp4)
-    return out_mp4
+class EchoMimicV3FlashRunner:
+    """In-process EchoMimicV3 Flash Pro runner: loads weights once and supports L4 CPU offload."""
+
+    def __init__(
+        self,
+        weights_dir: Path,
+        base_model_dir: Path,
+        wav2vec_dir: Path,
+        *,
+        offload: bool = True,
+    ) -> None:
+        import os
+
+        import torch
+        from omegaconf import OmegaConf  # type: ignore[import-not-found]
+        from safetensors.torch import load_file  # type: ignore[import-not-found]
+        from transformers import AutoTokenizer, Wav2Vec2FeatureExtractor  # type: ignore[import-not-found]
+
+        repo = Path("/content/vendor/echomimic_v3")
+        if not repo.is_dir():
+            raise FileNotFoundError(f"EchoMimicV3 repo not found under {repo}")
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+
+        from src.cache_utils import get_teacache_coefficients  # type: ignore[import-not-found]
+        from src.fm_solvers_unipc import FlowUniPCMultistepScheduler  # type: ignore[import-not-found]
+        from src.pipeline_wan_fun_inpaint_audio_2512 import (  # type: ignore[import-not-found]
+            WanFunInpaintAudioPipeline,
+        )
+        from src.utils import filter_kwargs  # type: ignore[import-not-found]
+        from src.wan_image_encoder import CLIPModel  # type: ignore[import-not-found]
+        from src.wan_text_encoder import WanT5EncoderModel  # type: ignore[import-not-found]
+        from src.wan_transformer3d_audio_2512 import (  # type: ignore[import-not-found]
+            WanTransformerAudioMask3DModel,
+        )
+        from src.wan_vae import AutoencoderKLWan  # type: ignore[import-not-found]
+        from src.wav2vec2 import Wav2Vec2Model  # type: ignore[import-not-found]
+
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.weight_dtype = (
+            torch.bfloat16
+            if (torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8)
+            else torch.float16
+        )
+
+        self.audio_encoder = Wav2Vec2Model.from_pretrained(str(wav2vec_dir), local_files_only=True).to("cpu")
+        self.audio_encoder.feature_extractor._freeze_parameters()
+        self.wav2vec_fe = Wav2Vec2FeatureExtractor.from_pretrained(str(wav2vec_dir), local_files_only=True)
+
+        config = OmegaConf.load(str(repo / "config" / "config.yaml"))
+        tr_sub = config["transformer_additional_kwargs"].get("transformer_subpath", "transformer")
+        transformer = WanTransformerAudioMask3DModel.from_pretrained(
+            os.path.join(str(base_model_dir), tr_sub),
+            transformer_additional_kwargs=OmegaConf.to_container(config["transformer_additional_kwargs"]),
+            low_cpu_mem_usage=False,
+            torch_dtype=self.weight_dtype,
+        )
+        ckpt_path = weights_dir / "echomimicv3-flash-pro" / "diffusion_pytorch_model.safetensors"
+        state_dict = load_file(str(ckpt_path))
+        state_dict = state_dict.get("state_dict", state_dict)
+        missing, unexpected = transformer.load_state_dict(state_dict, strict=False)
+        log.info(
+            "Loaded EchoMimicV3 Flash Pro transformer (missing=%d, unexpected=%d)",
+            len(missing),
+            len(unexpected),
+        )
+
+        vae = AutoencoderKLWan.from_pretrained(
+            os.path.join(str(base_model_dir), config["vae_kwargs"].get("vae_subpath", "vae")),
+            additional_kwargs=OmegaConf.to_container(config["vae_kwargs"]),
+        ).to(self.weight_dtype)
+        tokenizer = AutoTokenizer.from_pretrained(
+            os.path.join(str(base_model_dir), config["text_encoder_kwargs"].get("tokenizer_subpath", "tokenizer"))
+        )
+        te_sub = config["text_encoder_kwargs"].get("text_encoder_subpath", "text_encoder")
+        text_encoder = WanT5EncoderModel.from_pretrained(
+            os.path.join(str(base_model_dir), te_sub),
+            additional_kwargs=OmegaConf.to_container(config["text_encoder_kwargs"]),
+            low_cpu_mem_usage=False,
+            torch_dtype=self.weight_dtype,
+        ).eval()
+        clip_image_encoder = CLIPModel.from_pretrained(
+            os.path.join(
+                str(base_model_dir), config["image_encoder_kwargs"].get("image_encoder_subpath", "image_encoder")
+            )
+        ).to(self.weight_dtype).eval()
+
+        sched_cfg = OmegaConf.to_container(config["scheduler_kwargs"])
+        sched_cfg["shift"] = 1
+        scheduler = FlowUniPCMultistepScheduler(**filter_kwargs(FlowUniPCMultistepScheduler, sched_cfg))
+
+        self.pipeline = WanFunInpaintAudioPipeline(
+            transformer=transformer,
+            vae=vae,
+            tokenizer=tokenizer,
+            text_encoder=text_encoder,
+            scheduler=scheduler,
+            clip_image_encoder=clip_image_encoder,
+        )
+        if offload and torch.cuda.is_available():
+            log.info("Enabling model CPU offload for EchoMimicV3 Flash Pro (fits 24 GB L4 VRAM).")
+            self.pipeline.enable_model_cpu_offload()
+        else:
+            self.pipeline.to(device=self.device)
+
+        coefficients = get_teacache_coefficients(str(base_model_dir))
+        if coefficients is not None:
+            self.pipeline.transformer.enable_teacache(coefficients, 8, 0.1, num_skip_start_steps=5, offload=False)
+        self.vae = vae
+
+    def render_panel(
+        self,
+        panel: PanelRecord,
+        img_path: Path,
+        audio_path: Path,
+        out_mp4: Path,
+        *,
+        sample_size: tuple[int, int] = (768, 768),
+        steps: int = 8,
+    ) -> Path:
+        import math
+
+        import librosa  # type: ignore[import-not-found]
+        import numpy as np
+        import pyloudnorm as pyln  # type: ignore[import-not-found]
+        import torch
+        from einops import rearrange  # type: ignore[import-not-found]
+        from PIL import Image
+        from src.utils import get_image_to_video_latent2, save_videos_grid  # type: ignore[import-not-found]
+
+        fps = panel.target_fps
+        ref_image = Image.open(img_path).convert("RGB")
+        w, h = ref_image.size
+        ori_a = w * h
+        default_a = sample_size[0] * sample_size[1]
+        if default_a < ori_a:
+            ratio_a = math.sqrt(ori_a / float(default_a))
+            sh, sw = int(h / ratio_a // 16 * 16), int(w / ratio_a // 16 * 16)
+        else:
+            sh, sw = int(h // 16 * 16), int(w // 16 * 16)
+
+        mel_input, sr = librosa.load(str(audio_path), sr=16000)
+        meter = pyln.Meter(sr)
+        loudness = meter.integrated_loudness(mel_input)
+        if abs(loudness) <= 100:
+            mel_input = pyln.normalize.loudness(mel_input, loudness, -23.0)
+
+        tcr = int(self.vae.config.temporal_compression_ratio)
+        raw_frames = min(int(round((len(mel_input) / float(sr)) * fps)), min(panel.target_frames, 181))
+        video_length = max(5, ((max(1, raw_frames) - 1) // tcr) * tcr + 1)
+        mel_input = mel_input[: int((video_length / float(fps)) * sr)]
+
+        audio_feat = np.squeeze(self.wav2vec_fe(mel_input, sampling_rate=sr).input_values)
+        audio_tensor = torch.from_numpy(audio_feat).float().unsqueeze(0)
+        with torch.no_grad():
+            emb_out = self.audio_encoder(audio_tensor, seq_len=int(video_length), output_hidden_states=True)
+        audio_emb = rearrange(torch.stack(emb_out.hidden_states[1:], dim=1).squeeze(0), "b s d -> s b d")
+        audio_embeds = audio_emb.to(device=self.device, dtype=self.weight_dtype)
+
+        offsets = torch.arange(-2, 3, 1, device=self.device)
+        frame_idx = torch.arange(0, video_length, 1, device=self.device).unsqueeze(1) + offsets.unsqueeze(0)
+        idx = torch.clamp(frame_idx, 0, audio_embeds.shape[0] - 1)
+        audio_embeds = audio_embeds[idx].unsqueeze(0)
+
+        latent_frames = (video_length - 1) // tcr + 1
+        if video_length > 81 and hasattr(self.pipeline.transformer, "enable_riflex"):
+            self.pipeline.transformer.enable_riflex(k=6, L_test=latent_frames)
+
+        input_video, input_video_mask, clip_image = get_image_to_video_latent2(
+            ref_image, None, video_length=video_length, sample_size=[sh, sw]
+        )
+        prompt = (
+            f"Faithful 2D cel-shaded Japanese anime talking scene preserving exact face and ink lines, "
+            f"{panel.visual_motion_prompt or 'expressive natural mouth lip-sync and subtle breathing'}"
+        )
+        neg = (
+            panel.negative_motion_prompt
+            or "deformed jaw, twisted hands, blurry face, 3d render, photorealistic, flickering outlines"
+        )
+        generator = torch.Generator(device=self.device).manual_seed(43)
+        with torch.inference_mode():
+            sample = self.pipeline(
+                prompt,
+                num_frames=video_length,
+                negative_prompt=neg,
+                audio_embeds=audio_embeds,
+                audio_scale=1.0,
+                ip_mask=None,
+                use_un_ip_mask=False,
+                height=sh,
+                width=sw,
+                generator=generator,
+                neg_scale=1.0,
+                neg_steps=0,
+                use_dynamic_cfg=False,
+                use_dynamic_acfg=False,
+                guidance_scale=6.0,
+                audio_guidance_scale=3.0,
+                num_inference_steps=steps,
+                video=input_video,
+                mask_video=input_video_mask,
+                clip_image=clip_image,
+                cfg_skip_ratio=0.0,
+                shift=5.0,
+            ).videos
+
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        save_videos_grid(sample[:, :, :video_length], str(out_mp4), fps=fps)
+        return out_mp4
 
 
 def main() -> None:
@@ -221,8 +368,7 @@ def main() -> None:
     setup_sec = 0.0
     oom_recovered = False
     weights_dir: Path | None = None
-    em3_base_dir: Path | None = None
-    em3_wav2vec_dir: Path | None = None
+    em3_runner: EchoMimicV3FlashRunner | None = None
     offload = True
 
     if not args.fake and args.backend != "kenburns_fallback":
@@ -244,6 +390,9 @@ def main() -> None:
         if args.backend == "echomimic_v3_flash":
             em3_base_dir = ensure_model("wan21_fun_1_3b_inp")
             em3_wav2vec_dir = ensure_model("chinese_wav2vec2_base")
+            em3_runner = EchoMimicV3FlashRunner(
+                weights_dir, em3_base_dir, em3_wav2vec_dir, offload=offload
+            )
         setup_sec = round(time.perf_counter() - t_setup, 2)
 
     rendered = 0
@@ -268,21 +417,8 @@ def main() -> None:
             try:
                 if args.backend == "wan22_s2v_14b" and weights_dir is not None:
                     _run_wan22_s2v_panel(panel, img_abs, audio_abs, out_abs, weights_dir, offload=offload)
-                elif (
-                    args.backend == "echomimic_v3_flash"
-                    and weights_dir is not None
-                    and em3_base_dir is not None
-                    and em3_wav2vec_dir is not None
-                ):
-                    _run_echomimic_v3_panel(
-                        panel,
-                        img_abs,
-                        audio_abs,
-                        out_abs,
-                        weights_dir,
-                        em3_base_dir,
-                        em3_wav2vec_dir,
-                    )
+                elif args.backend == "echomimic_v3_flash" and em3_runner is not None:
+                    em3_runner.render_panel(panel, img_abs, audio_abs, out_abs)
                 else:
                     raise NotImplementedError(f"Adapter {args.backend} requires remote vendor runner; using fallback")
                 panel.dialogue_backend_used = args.backend
