@@ -99,6 +99,14 @@ def test_director_filters_visual_sfx_captions_from_tts() -> None:
     assert [ln.spoken_text for ln in panel.dialogue_lines] == ["Don't move!"]
     assert "twitch" in panel.sfx_prompt.lower()
 
+    # Hallucinated dialogue rewrite with zero word overlap should be rejected
+    apply_director_payload(
+        panel,
+        {"lines": [{"line_id": "p2_l1", "spoken_text": "Totally invented unrelated line."}]},
+        manifest,
+    )
+    assert panel.dialogue_lines[0].spoken_text == "Don't move!"
+
 
 def test_audio_padding_matches_dit_4k_plus_1_and_voice_matrix(tmp_path: Path) -> None:
     raw = np.zeros(int(TARGET_SR * 1.4), dtype=np.float32)

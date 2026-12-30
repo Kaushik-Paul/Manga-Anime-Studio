@@ -182,7 +182,19 @@ def apply_director_payload(panel: PanelRecord, payload: dict[str, Any] | None, m
                 continue
             spoken = str(item.get("spoken_text", "")).strip()
             if spoken:
-                target.spoken_text = spoken
+                # Guard against VLM dialogue hallucination: reject rewrites with near-zero word overlap
+                raw_tokens = set(re.findall(r"[a-z0-9]+", target.raw_ocr_text.lower()))
+                new_tokens = set(re.findall(r"[a-z0-9]+", spoken.lower()))
+                if not raw_tokens or (len(raw_tokens & new_tokens) / float(len(raw_tokens))) >= 0.3:
+                    target.spoken_text = spoken
+                else:
+                    log.warning(
+                        "Rejected hallucinated VLM dialogue rewrite on %s (%r -> %r)",
+                        lid,
+                        target.raw_ocr_text,
+                        spoken,
+                    )
+                    target.spoken_text = clean_manga_ocr_text(target.raw_ocr_text)
             emo_vec = item.get("emo_vector")
             if isinstance(emo_vec, list) and len(emo_vec) == 8:
                 target.emo_vector = [max(0.0, min(1.0, float(x))) for x in emo_vec]
