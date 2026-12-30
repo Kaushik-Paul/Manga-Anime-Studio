@@ -141,11 +141,16 @@ def main() -> None:
 
             w, h = panel.target_resolution
             pil_img = Image.open(img_abs).convert("RGB").resize((w, h), Image.Resampling.LANCZOS)
+            anchored_prompt = (
+                "Faithful 2D cel-shaded Japanese anime animation preserving the exact starting illustration, "
+                "character faces, and crisp ink line art, subtle natural motion, "
+                f"{panel.visual_motion_prompt}"
+            )
             try:
                 with torch.inference_mode():
                     result = pipe(
                         image=pil_img,
-                        prompt=panel.visual_motion_prompt,
+                        prompt=anchored_prompt,
                         negative_prompt=panel.negative_motion_prompt,
                         width=w,
                         height=h,
