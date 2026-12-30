@@ -41,7 +41,7 @@ The full technical architecture, model manifest, Pydantic contracts, and sequent
   - Report merged PR numbers and a one-line summary for each to the user.
 - **Deploy once at the end** of a task (when Phase 1–2 Space deployment is active), from a clean, up-to-date `master` — never after each intermediate PR.
 
-The GitHub repo is `Kaushik-Paul/manga-anime-studio` (private), default branch `master`.
+The GitHub repo is `Kaushik-Paul/Manga-Anime-Studio` (private), default branch `master`.
 
 ## Development Workflow
 
