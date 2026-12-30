@@ -125,9 +125,9 @@ def build_panel_mux_command(
         filter_parts.append(f"[{foley_idx}:a]aresample=48000,volume=0.75[aout]")
         audio_map = "[aout]"
     else:
-        # Inject silent stereo audio track so episode concat never fails on mixed audio streams
-        filter_parts.append("anullsrc=channel_layout=stereo:sample_rate=48000[aout]")
-        audio_map = "[aout]"
+        # Inject silent stereo audio track as a separate lavfi input so `-shortest` terminates at video EOF
+        cmd.extend(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
+        audio_map = f"{next_idx}:a"
 
     cmd.extend(
         [

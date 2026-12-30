@@ -83,5 +83,13 @@ def test_real_ffmpeg_kenburns_and_sidechain_mux(tmp_path: Path) -> None:
     cmd = build_panel_mux_command(
         raw_mp4, out_mp4, voice_wav=voice, foley_wav=foley, target_fps=24, burn_subtitles=False
     )
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(cmd, check=True, capture_output=True, timeout=15)
     assert out_mp4.is_file() and out_mp4.stat().st_size > 1000
+
+    # Regression: silent panels (no voice, no foley) must terminate quickly at video EOF
+    silent_mp4 = tmp_path / "silent_mastered.mp4"
+    silent_cmd = build_panel_mux_command(
+        raw_mp4, silent_mp4, voice_wav=None, foley_wav=None, target_fps=24, burn_subtitles=False
+    )
+    subprocess.run(silent_cmd, check=True, capture_output=True, timeout=15)
+    assert silent_mp4.is_file() and silent_mp4.stat().st_size > 1000

@@ -26,14 +26,20 @@ create_env() {
     local env_dir="$ENV_ROOT/$name"
     local req_file="$STUDIO_ROOT/main/worker_envs/$name/pyproject.toml"
     local stamp="$env_dir/.bootstrapped"
+    local req_hash
+    req_hash="$(sha256sum "$req_file" | awk '{print $1}')"
 
-    if [ -f "$stamp" ]; then
+    if [ -f "$stamp" ] && [ "$(cat "$stamp" 2>/dev/null || true)" = "$req_hash" ]; then
         echo "[bootstrap] $name already ready at $env_dir"
         return 0
     fi
 
-    echo "[bootstrap] Creating isolated venv $name at $env_dir ..."
-    uv venv "$env_dir" --python 3.12 --clear
+    if [ ! -x "$env_dir/bin/python" ]; then
+        echo "[bootstrap] Creating isolated venv $name at $env_dir ..."
+        uv venv "$env_dir" --python 3.12 --clear
+    else
+        echo "[bootstrap] Updating isolated venv $name deps at $env_dir ..."
+    fi
     uv pip install --python "$env_dir/bin/python" --no-cache-dir \
         --extra-index-url https://download.pytorch.org/whl/cu124 \
         -r "$req_file"
@@ -65,7 +71,7 @@ create_env() {
         fi
     fi
 
-    touch "$stamp"
+    printf '%s\n' "$req_hash" > "$stamp"
     echo "[bootstrap] $name ready."
 }
 
