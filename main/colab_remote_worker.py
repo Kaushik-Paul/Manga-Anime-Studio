@@ -35,6 +35,7 @@ STAGE_TO_ENV: dict[str, tuple[str, str]] = {
     "s6a": ("video_gen", "main.pipeline.s6a_dialogue_anim"),
     "s6b": ("video_gen", "main.pipeline.s6b_action_anim"),
     "s7": ("audio_post", "main.pipeline.s7_mastering"),
+    "s8": ("audio_post", "main.pipeline.s8_eval"),
 }
 
 
