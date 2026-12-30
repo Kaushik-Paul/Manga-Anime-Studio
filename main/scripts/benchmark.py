@@ -157,7 +157,8 @@ def main() -> None:
     manifest_path = run_dir / "manifest.json"
     if manifest_path.is_file():
         manifest = load_manifest(manifest_path)
-        cu_rate = cfg.cu_rate_a100 if args.gpu == "A100" else cfg.cu_rate_l4
+        cu_rates = {"A100": cfg.cu_rate_a100, "G4": cfg.cu_rate_g4, "L4": cfg.cu_rate_l4}
+        cu_rate = cu_rates.get(args.gpu, cfg.cu_rate_l4)
         total_wall = sum(t.wall_time_sec for t in manifest.telemetry)
         total_setup = sum(t.setup_time_sec for t in manifest.telemetry)
         proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate, setup_sec=total_setup)

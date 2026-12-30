@@ -33,7 +33,7 @@ def _load_wan22_pipeline(backend: str):
     from main.worker_envs.download_weights import ensure_model
 
     vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9 if torch.cuda.is_available() else 0.0
-    use_offload = vram_gb < 44.0
+    use_offload = vram_gb < (75.0 if backend.startswith("wan22_i2v_a14b") else 44.0)
     amp_dtype = (
         torch.bfloat16
         if (torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8)
