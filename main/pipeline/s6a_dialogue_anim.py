@@ -95,6 +95,10 @@ def _run_wan22_s2v_panel(
     size_arg = "1024*704" if w >= h else "704*1024"
     if offload:
         size_arg = "832*480" if w >= h else "480*832"
+    anchored_prompt = (
+        "Faithful 2D cel-shaded Japanese anime talking scene preserving exact character faces and ink lines, "
+        f"{panel.visual_motion_prompt or 'character speaking expressively with natural lip-sync'}"
+    )
     cmd = [
         sys.executable,
         str(gen_py),
@@ -109,15 +113,18 @@ def _run_wan22_s2v_panel(
         "--audio",
         str(audio_path),
         "--prompt",
-        panel.visual_motion_prompt or "2D cel-shaded anime character speaking expressively",
+        anchored_prompt,
         "--sample_steps",
         "20",
         "--start_from_ref",
+        "--convert_model_dtype",
         "--save_file",
         str(out_mp4),
     ]
     if offload:
-        cmd.extend(["--offload_model", "True", "--convert_model_dtype", "--t5_cpu"])
+        cmd.extend(["--offload_model", "True", "--t5_cpu"])
+    else:
+        cmd.extend(["--offload_model", "False"])
     subprocess.run(cmd, cwd=str(gen_py.parent), check=True)
     return out_mp4
 
@@ -405,7 +412,7 @@ def main() -> None:
         if torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
             vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
-            offload = vram_gb < 36.0
+            offload = vram_gb < (72.0 if args.backend == "wan22_s2v_14b" else 36.0)
         key_map = {
             "echomimic_v3_flash": "echomimic_v3_flash",
             "wan22_s2v_14b": "wan22_s2v_14b",

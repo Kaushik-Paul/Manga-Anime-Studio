@@ -73,6 +73,7 @@ class Settings:
     # Compute Unit burn rates per hour for benchmark cost projections
     cu_rate_l4: float = field(default_factory=lambda: _float("CU_RATE_L4", 4.82))
     cu_rate_a100: float = field(default_factory=lambda: _float("CU_RATE_A100", 11.77))
+    cu_rate_g4: float = field(default_factory=lambda: _float("CU_RATE_G4", 6.50))
 
     # Runtime workspace & limits
     work_dir: str = field(default_factory=lambda: os.environ.get("WORK_DIR", "/tmp/manga-anime-studio"))

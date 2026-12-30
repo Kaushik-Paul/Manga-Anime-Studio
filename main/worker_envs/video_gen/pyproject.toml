@@ -31,4 +31,6 @@ dependencies = [
     "pydantic>=2.10",
     "omegaconf>=2.3",
     "bitsandbytes>=0.44",
+    "easydict>=1.13",
+    "dashscope>=1.20",
 ]
