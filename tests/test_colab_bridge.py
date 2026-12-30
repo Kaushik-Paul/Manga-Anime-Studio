@@ -101,6 +101,21 @@ def test_refusal_trips_shared_breaker(tmp_path: Path) -> None:
     assert not called
 
 
+def test_http_503_does_not_retry_hammer(tmp_path: Path) -> None:
+    attempts = 0
+
+    def fake_runner(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
+        nonlocal attempts
+        attempts += 1
+        return _cp(1, stderr="Backend returned HTTP 503 Service Unavailable while allocating L4")
+
+    cfg = Settings(colab_auth_mode="oauth2", colab_allow_tier_fallback=False, colab_config_dir=str(tmp_path / "cfg"))
+    bridge = ColabBridge(cfg, colab_bin="/usr/bin/colab", runner=fake_runner, sleep_fn=lambda _: None)
+    with pytest.raises(Exception, match="503"):
+        bridge.provision("sess-503", gpu="L4")
+    assert attempts == 1
+
+
 def test_detached_worker_poll_and_guaranteed_teardown(tmp_path: Path) -> None:
     raw_adc = base64.b64encode(json.dumps({"refresh_token": "r", "type": "authorized_user"}).encode()).decode()
     cfg = Settings(
