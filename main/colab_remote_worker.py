@@ -164,6 +164,7 @@ def run_stage_subprocess(
         model_variant=str(stage_meta.get("model_variant", "default")),
         panels_processed=int(stage_meta.get("panels_processed", len(manifest.panels))),
         wall_time_sec=wall,
+        setup_time_sec=float(stage_meta.get("setup_time_sec", 0.0)),
         peak_vram_allocated_gb=float(stage_meta.get("peak_vram_allocated_gb", 0.0)),
         peak_vram_reserved_gb=float(stage_meta.get("peak_vram_reserved_gb", 0.0)),
         peak_sys_ram_gb=float(stage_meta.get("peak_sys_ram_gb", 0.0)),

@@ -200,6 +200,7 @@ class StageTelemetry(BaseModel):
     model_variant: str
     panels_processed: int
     wall_time_sec: float
+    setup_time_sec: float = 0.0
     peak_vram_allocated_gb: float = 0.0
     peak_vram_reserved_gb: float = 0.0
     peak_sys_ram_gb: float = 0.0

@@ -70,6 +70,36 @@ def test_cast_archetype_assignment_unique_per_speaker() -> None:
     assert manifest.panels[0].dialogue_lines[0].spoken_text == "Hello!"
 
 
+def test_director_filters_visual_sfx_captions_from_tts() -> None:
+    panel = PanelRecord(
+        panel_id="p2",
+        page_name="2.png",
+        page_index=2,
+        reading_order=0,
+        panel_bbox_xyxy=[0, 0, 512, 512],
+        raw_crop_path="p2.png",
+        scene_type="single_speaker",
+        dialogue_lines=[
+            DialogueLine(
+                line_id="p2_l0",
+                speaker_cluster_id="char_01",
+                bubble_bbox_xyxy=[0, 0, 40, 40],
+                raw_ocr_text="Twitch",
+            ),
+            DialogueLine(
+                line_id="p2_l1",
+                speaker_cluster_id="char_01",
+                bubble_bbox_xyxy=[40, 0, 90, 40],
+                raw_ocr_text="Don't move!",
+            ),
+        ],
+    )
+    manifest = ChapterManifest(job_id="j2", source_archive_name="b.cbz", panels=[panel])
+    apply_director_payload(panel, None, manifest)
+    assert [ln.spoken_text for ln in panel.dialogue_lines] == ["Don't move!"]
+    assert "twitch" in panel.sfx_prompt.lower()
+
+
 def test_audio_padding_matches_dit_4k_plus_1_and_voice_matrix(tmp_path: Path) -> None:
     raw = np.zeros(int(TARGET_SR * 1.4), dtype=np.float32)
     padded, frames = pad_audio_to_dit_frames(raw, TARGET_SR, fps=24)

@@ -89,13 +89,15 @@ def _stage_table_md(label: str, manifest: ChapterManifest, cu_rate: float) -> tu
         "| :--- | :--- | ---: | ---: | ---: | :---: |",
     ]
     total_wall = 0.0
+    total_setup = 0.0
     for t in manifest.telemetry:
         total_wall += t.wall_time_sec
+        total_setup += t.setup_time_sec
         lines.append(
             f"| `{t.stage_name}` | `{t.model_variant}` | {t.panels_processed} | "
             f"{t.wall_time_sec:.1f} | {t.peak_vram_allocated_gb:.2f} | {'Yes' if t.oom_recovered else 'No'} |"
         )
-    proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate)
+    proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate, setup_sec=total_setup)
     lines.append("")
     lines.append(
         f"- **Total measured stage time:** `{total_wall:.1f}s` across `{len(manifest.panels)}` panels "

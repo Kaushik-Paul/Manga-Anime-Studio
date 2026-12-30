@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -186,6 +187,7 @@ def _synthesize_real_voices(manifest: ChapterManifest, work_dir: Path, backend: 
     lines_dir.mkdir(parents=True, exist_ok=True)
 
     # Phase A: Qwen3-TTS-12Hz-1.7B-VoiceDesign for character anchors (and direct lines if selected)
+    t_setup = time.perf_counter()
     qwen_dir = ensure_model("qwen3_tts_voicedesign")
     from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
@@ -199,6 +201,7 @@ def _synthesize_real_voices(manifest: ChapterManifest, work_dir: Path, backend: 
         device_map="cuda:0" if device == "cuda" else "cpu",
         dtype=amp_dtype,
     )
+    setup_sec = time.perf_counter() - t_setup
 
     anchor_line = (
         "Today feels calm and quiet, so let us take a steady breath and speak clearly together."
@@ -240,12 +243,14 @@ def _synthesize_real_voices(manifest: ChapterManifest, work_dir: Path, backend: 
         if device == "cuda":
             torch.cuda.empty_cache()
 
+        t_base = time.perf_counter()
         base_dir = ensure_model("qwen3_tts_base")
         clone_model = Qwen3TTSModel.from_pretrained(
             str(base_dir),
             device_map="cuda:0" if device == "cuda" else "cpu",
             dtype=amp_dtype,
         )
+        setup_sec += time.perf_counter() - t_base
         clone_prompts = {}
         for cid, (ref_wav, ref_sr) in anchor_cache.items():
             clone_prompts[cid] = clone_model.create_voice_clone_prompt(
@@ -320,6 +325,7 @@ def _synthesize_real_voices(manifest: ChapterManifest, work_dir: Path, backend: 
     return {
         "model_variant": used_variant,
         "panels_processed": len(manifest.panels),
+        "setup_time_sec": round(setup_sec, 2),
         "peak_vram_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 2) if device == "cuda" else 0.0,
         "peak_vram_reserved_gb": round(torch.cuda.max_memory_reserved() / 1e9, 2) if device == "cuda" else 0.0,
     }

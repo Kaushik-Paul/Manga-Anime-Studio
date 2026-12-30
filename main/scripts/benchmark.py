@@ -38,12 +38,21 @@ def _zip_directory(src_dir: Path, dest_zip: Path) -> Path:
     return dest_zip
 
 
-def project_cu_per_chapter(wall_sec: float, panels_done: int, cu_per_hour: float, chapter_panels: int = 65) -> float:
+def project_cu_per_chapter(
+    wall_sec: float,
+    panels_done: int,
+    cu_per_hour: float,
+    chapter_panels: int = 65,
+    *,
+    setup_sec: float = 0.0,
+) -> float:
+    """Project Compute Units for a full 65-panel chapter separating one-time setup from per-panel inference."""
     if panels_done <= 0 or wall_sec <= 0:
         return 0.0
-    sec_per_panel = wall_sec / float(panels_done)
-    chapter_hours = (sec_per_panel * chapter_panels) / 3600.0
-    return round(chapter_hours * cu_per_hour, 3)
+    fixed = min(max(0.0, setup_sec), wall_sec)
+    infer_total = max(0.0, wall_sec - fixed)
+    chapter_sec = fixed + (infer_total / float(panels_done)) * chapter_panels
+    return round((chapter_sec / 3600.0) * cu_per_hour, 3)
 
 
 def main() -> None:
@@ -144,7 +153,8 @@ def main() -> None:
         manifest = load_manifest(manifest_path)
         cu_rate = cfg.cu_rate_a100 if args.gpu == "A100" else cfg.cu_rate_l4
         total_wall = sum(t.wall_time_sec for t in manifest.telemetry)
-        proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate)
+        total_setup = sum(t.setup_time_sec for t in manifest.telemetry)
+        proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate, setup_sec=total_setup)
         log.info(
             "Benchmark %s complete: %d panels, total stage time %.1fs, projected %.2f CUs / 65-panel chapter (%s)",
             run_id,
