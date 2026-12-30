@@ -189,37 +189,78 @@ def _synthesize_real_voices(manifest: ChapterManifest, work_dir: Path, backend: 
     qwen_dir = ensure_model("qwen3_tts_voicedesign")
     from qwen_tts import Qwen3TTSModel  # type: ignore[import-not-found]
 
+    amp_dtype = (
+        torch.bfloat16
+        if (device == "cuda" and torch.cuda.get_device_capability(0)[0] >= 8)
+        else (torch.float16 if device == "cuda" else torch.float32)
+    )
     qwen_tts = Qwen3TTSModel.from_pretrained(
         str(qwen_dir),
         device_map="cuda:0" if device == "cuda" else "cpu",
-        dtype=torch.bfloat16 if device == "cuda" else torch.float32,
+        dtype=amp_dtype,
     )
 
     anchor_line = (
         "Today feels calm and quiet, so let us take a steady breath and speak clearly together."
     )
+    anchor_cache: dict[str, tuple[np.ndarray, int]] = {}
     for cid, char in manifest.characters.items():
         wavs, sr = qwen_tts.generate_voice_design(
             text=anchor_line,
             language="English",
             instruct=char.voice_prompt or "Clear anime voice actor, calm natural delivery.",
         )
-        wav = normalize_lufs_or_rms(_resample_if_needed(np.asarray(wavs[0], dtype=np.float32), int(sr)))
+        raw_wav = np.asarray(wavs[0], dtype=np.float32)
+        wav = normalize_lufs_or_rms(_resample_if_needed(raw_wav, int(sr)))
         rel = f"voice_anchors/{cid}.wav"
         write_wav_pcm16(work_dir / rel, wav, TARGET_SR)
         char.anchor_wav_path = rel
+        anchor_cache[cid] = (wav, TARGET_SR)
 
+    lang_map = {"EN": "English", "JA": "Japanese", "ZH": "Chinese"}
     used_variant = "qwen3_tts_direct"
     if backend == "qwen3_tts_direct":
         for panel in manifest.panels:
             for ln in panel.dialogue_lines:
                 char = manifest.characters.get(ln.speaker_cluster_id)
                 prompt = f"{char.voice_prompt if char else 'Anime voice actor'} Delivery: {ln.emo_text}"
-                lang_map = {"EN": "English", "JA": "Japanese", "ZH": "Chinese"}
                 wavs, sr = qwen_tts.generate_voice_design(
                     text=ln.spoken_text or ln.raw_ocr_text,
                     language=lang_map.get(ln.lang, "English"),
                     instruct=prompt,
+                )
+                wav = normalize_lufs_or_rms(_resample_if_needed(np.asarray(wavs[0], dtype=np.float32), int(sr)))
+                rel = f"voice_lines/{ln.line_id}.wav"
+                dur = write_wav_pcm16(work_dir / rel, wav, TARGET_SR)
+                ln.audio_path = rel
+                ln.audio_duration_sec = dur
+    elif backend == "qwen3_tts_clone":
+        del qwen_tts
+        gc.collect()
+        if device == "cuda":
+            torch.cuda.empty_cache()
+
+        base_dir = ensure_model("qwen3_tts_base")
+        clone_model = Qwen3TTSModel.from_pretrained(
+            str(base_dir),
+            device_map="cuda:0" if device == "cuda" else "cpu",
+            dtype=amp_dtype,
+        )
+        clone_prompts = {}
+        for cid, (ref_wav, ref_sr) in anchor_cache.items():
+            clone_prompts[cid] = clone_model.create_voice_clone_prompt(
+                ref_audio=(ref_wav, ref_sr),
+                ref_text=anchor_line,
+            )
+        used_variant = "qwen3_voicedesign+qwen3_base_clone"
+        fallback_cid = next(iter(clone_prompts))
+        for panel in manifest.panels:
+            for ln in panel.dialogue_lines:
+                prompt_item = clone_prompts.get(ln.speaker_cluster_id, clone_prompts[fallback_cid])
+                wavs, sr = clone_model.generate_voice_clone(
+                    text=ln.spoken_text or ln.raw_ocr_text,
+                    language=lang_map.get(ln.lang, "English"),
+                    voice_clone_prompt=prompt_item,
                 )
                 wav = normalize_lufs_or_rms(_resample_if_needed(np.asarray(wavs[0], dtype=np.float32), int(sr)))
                 rel = f"voice_lines/{ln.line_id}.wav"
@@ -323,8 +364,8 @@ def main() -> None:
     parser.add_argument(
         "--tts-backend",
         type=str,
-        default="qwen_indextts",
-        choices=("qwen_indextts", "qwen3_tts_direct"),
+        default="qwen3_tts_clone",
+        choices=("qwen3_tts_clone", "qwen3_tts_direct", "qwen_indextts"),
     )
     parser.add_argument("--telemetry-out", type=Path, default=None)
     parser.add_argument("--fake", action="store_true")
