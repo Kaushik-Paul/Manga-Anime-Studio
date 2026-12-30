@@ -375,12 +375,18 @@ class ColabBridge:
 
     def exec_python(self, session_id: str, code: str, *, timeout: int | None = None) -> str:
         cli_timeout = timeout if timeout is not None else self.settings.colab_poll_timeout_sec
-        proc = self._run_cli(
-            ["exec", "-s", session_id, "--timeout", str(cli_timeout), code],
-            timeout=float(cli_timeout) + 30.0,
-            check=True,
-        )
-        return proc.stdout
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as tmp:
+            tmp.write(code)
+            script_path = Path(tmp.name)
+        try:
+            proc = self._run_cli(
+                ["exec", "-s", session_id, "--timeout", str(cli_timeout), "-f", str(script_path)],
+                timeout=float(cli_timeout) + 30.0,
+                check=True,
+            )
+            return proc.stdout
+        finally:
+            script_path.unlink(missing_ok=True)
 
     def download_file(self, session_id: str, remote_path: str, local_path: Path) -> Path:
         """Download a remote file from the Colab VM via `colab download` (with base64 exec fallback)."""

@@ -137,7 +137,8 @@ def test_detached_worker_poll_and_guaranteed_teardown(tmp_path: Path) -> None:
         sub = cmd[4]
         events.append(sub)
         if sub == "exec":
-            code = cmd[-1]
+            script_path = Path(cmd[cmd.index("-f") + 1])
+            code = script_path.read_text(encoding="utf-8")
             if "LAUNCHED_PID" in code:
                 return _cp(0, stdout="LAUNCHED_PID=999\n")
             if "__POLL_JSON__" in code:
