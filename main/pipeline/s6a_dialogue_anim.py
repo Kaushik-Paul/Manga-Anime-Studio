@@ -197,12 +197,16 @@ class EchoMimicV3FlashRunner:
             os.path.join(str(base_model_dir), config["text_encoder_kwargs"].get("tokenizer_subpath", "tokenizer"))
         )
         te_sub = config["text_encoder_kwargs"].get("text_encoder_subpath", "text_encoder")
-        text_encoder = WanT5EncoderModel.from_pretrained(
-            os.path.join(str(base_model_dir), te_sub),
-            additional_kwargs=OmegaConf.to_container(config["text_encoder_kwargs"]),
-            low_cpu_mem_usage=False,
-            torch_dtype=self.weight_dtype,
-        ).eval()
+        text_encoder = (
+            WanT5EncoderModel.from_pretrained(
+                os.path.join(str(base_model_dir), te_sub),
+                additional_kwargs=OmegaConf.to_container(config["text_encoder_kwargs"]),
+                low_cpu_mem_usage=False,
+                torch_dtype=self.weight_dtype,
+            )
+            .to(dtype=self.weight_dtype)
+            .eval()
+        )
         clip_image_encoder = CLIPModel.from_pretrained(
             os.path.join(
                 str(base_model_dir), config["image_encoder_kwargs"].get("image_encoder_subpath", "image_encoder")
@@ -223,21 +227,24 @@ class EchoMimicV3FlashRunner:
         )
         self.offload = offload
         if offload and torch.cuda.is_available():
-            log.info("Enabling explicit text-encoder offload for EchoMimicV3 Flash Pro (fits 24 GB L4 VRAM).")
-            # Keep WanT5 (11.4 GB) on CPU except during encode_prompt so vae.encode + transformer have >16 GB free
+            log.info("Enabling staged GPU residency for EchoMimicV3 Flash Pro (fits 24 GB L4 VRAM).")
+            # Keep WanT5 (11.4 GB BF16) and transformer (3.7 GB) mutually exclusive on GPU
             self.pipeline.text_encoder.to("cpu")
+            self.pipeline.transformer.to("cpu")
             self.pipeline.vae.to(self.device)
             self.pipeline.clip_image_encoder.to(self.device)
-            self.pipeline.transformer.to(self.device)
             orig_encode_prompt = self.pipeline.encode_prompt
 
             def _offloaded_encode_prompt(*ep_args, **ep_kwargs):
-                self.pipeline.text_encoder.to(self.device)
+                self.pipeline.transformer.to("cpu")
+                torch.cuda.empty_cache()
+                self.pipeline.text_encoder.to(self.device, dtype=self.weight_dtype)
                 try:
                     return orig_encode_prompt(*ep_args, **ep_kwargs)
                 finally:
                     self.pipeline.text_encoder.to("cpu")
                     torch.cuda.empty_cache()
+                    self.pipeline.transformer.to(self.device)
 
             self.pipeline.encode_prompt = _offloaded_encode_prompt
         else:
