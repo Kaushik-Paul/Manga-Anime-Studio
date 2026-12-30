@@ -259,6 +259,60 @@ class ColabBridge:
         except Exception as exc:
             log.error("Failed to write refusal breaker %s: %s", REFUSED_KEY, exc)
 
+    def attach_active_server_session(
+        self,
+        preferred_gpu: str | None = None,
+        session_name: str = "attached-gpu",
+    ) -> tuple[str, str]:
+        """Discover a live Colab runtime via `list_assignments()` and register it in local CLI state.
+
+        Enables attaching cleanly to an L4/A100/G4 runtime started in Colab Web UI when the
+        legacy `/tun/m/assign` tunnel endpoint returns HTTP 503.
+        Returns `(session_name, accelerator_name)`.
+        """
+        from colab_cli.auth import AuthProvider, get_credentials  # type: ignore[import-not-found]
+        from colab_cli.client import Client, Prod  # type: ignore[import-not-found]
+        from colab_cli.state import SessionState, StateStore  # type: ignore[import-not-found]
+
+        provider = AuthProvider.ADC if self.resolved_auth_mode == "adc" else AuthProvider.OAUTH2
+        if provider == AuthProvider.ADC and self._env.get("GOOGLE_APPLICATION_CREDENTIALS"):
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = self._env["GOOGLE_APPLICATION_CREDENTIALS"]
+        creds = get_credentials(os.path.expanduser("~/.colab-cli-oauth-config.json"), provider=provider)
+        client = Client(Prod(), creds)
+        assignments = client.list_assignments()
+        if not assignments:
+            raise ColabBridgeError(
+                "No active Colab sessions found on server. "
+                "Connect a runtime in https://colab.research.google.com first."
+            )
+
+        chosen = assignments[0]
+        if preferred_gpu:
+            want = preferred_gpu.upper()
+            for item in assignments:
+                acc_val = getattr(item.accelerator, "value", str(item.accelerator)).upper()
+                if acc_val == want:
+                    chosen = item
+                    break
+
+        acc_name = getattr(chosen.accelerator, "value", str(chosen.accelerator)).upper()
+        proxy = chosen.runtime_proxy_info
+        store = StateStore(str(self._config_path))
+        store.add(
+            SessionState(
+                name=session_name,
+                token=proxy.token,
+                url=proxy.url,
+                endpoint=chosen.endpoint,
+                token_expires_at=proxy.expires_at(),
+                variant=getattr(chosen.variant, "name", str(chosen.variant)),
+                accelerator=acc_name,
+                machine_shape=getattr(chosen.machine_shape, "name", str(chosen.machine_shape)),
+            )
+        )
+        log.info("Attached to live Colab server runtime %s (accelerator=%s)", chosen.endpoint, acc_name)
+        return session_name, acc_name
+
     def list_sessions_text(self) -> str:
         proc = self._run_cli(["sessions"], timeout=45.0, check=False)
         return f"{proc.stdout}\n{proc.stderr}".strip()
@@ -380,13 +434,19 @@ class ColabBridge:
         allow_tier_fallback: bool | None = None,
         session_prefix: str = "anime",
         attach_session_id: str | None = None,
+        attach_server: bool = False,
     ) -> RemoteRunResult:
         """Acquire single-VM lock, boot/attach GPU, upload bundle, run worker, poll, fetch, teardown."""
         with _GLOBAL_VM_LOCK:
             t0 = time.monotonic()
-            if attach_session_id:
+            keep_alive = False
+            if attach_server:
+                session_id, assigned_gpu = self.attach_active_server_session(preferred_gpu=gpu)
+                keep_alive = True
+            elif attach_session_id:
                 session_id = attach_session_id
                 assigned_gpu = gpu
+                keep_alive = True
             else:
                 session_id = f"{session_prefix}-{gpu.lower()}-{uuid.uuid4().hex[:8]}"
                 assigned_gpu = self.provision(session_id, gpu=gpu, allow_tier_fallback=allow_tier_fallback)
@@ -514,7 +574,7 @@ print("__POLL_JSON__:" + json.dumps({{"offset": new_offset, "chunk": chunk, "sta
                     artifacts_fetched=fetched,
                 )
             finally:
-                if not attach_session_id:
+                if not keep_alive:
                     log.info("Tearing down Colab session %s...", session_id)
                     self.stop_session(session_id)
                 else:
