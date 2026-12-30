@@ -1,0 +1,11 @@
+# Lightweight Hugging Face CPU Basic Space runtime dependencies.
+# Heavy GPU pipeline stages install into isolated uv venvs on the remote Colab VM (main/worker_envs/).
+gradio>=6.0
+huggingface-hub>=0.34
+google-colab-cli>=0.8.1
+pydantic>=2.12.5
+Pillow>=10.0
+numpy>=1.26
+python-dotenv>=1.0
+google-cloud-storage>=2.18
+PyYAML>=6.0

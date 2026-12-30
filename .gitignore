@@ -1,0 +1,38 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*~
+.idea/*
+!.idea/codeStyles
+!.idea/runConfigurations
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.code-snippets
+
+# Python / uv / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local workspaces & weights
+weights/
+main/weights/
+manga_testing/*
+!manga_testing/.gitkeep
+output/*
+!output/.gitkeep
+
+# Local session handoff notes
+HANDOFF.md
