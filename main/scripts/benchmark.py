@@ -130,7 +130,13 @@ def main() -> None:
             remote_tar = run_dir / "run_output.tar.gz"
             res = bridge.run_detached_worker(
                 gpu=args.gpu,  # type: ignore[arg-type]
-                worker_args=["--input", "/content/input_pack.zip", "--work-dir", "/content/run_work", *worker_args],
+                worker_args=[
+                    "--input",
+                    "/content/input_pack.zip",
+                    "--work-dir",
+                    f"/content/run_work_{run_id}",
+                    *worker_args,
+                ],
                 extra_uploads={upload_zip: "/content/input_pack.zip"},
                 fetch_remote_files={"/content/run_output.tar.gz": remote_tar},
                 allow_tier_fallback=args.allow_fallback,

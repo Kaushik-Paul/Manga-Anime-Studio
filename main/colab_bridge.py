@@ -297,6 +297,23 @@ class ColabBridge:
 
         acc_name = getattr(chosen.accelerator, "value", str(chosen.accelerator)).upper()
         proxy = chosen.runtime_proxy_info
+        existing_kernel_id: str | None = None
+        try:
+            import requests  # type: ignore[import-not-found]
+
+            r = requests.get(
+                f"{proxy.url.rstrip('/')}/api/kernels",
+                params={"authuser": "0", "colab-runtime-proxy-token": proxy.token},
+                headers={"X-Colab-Runtime-Proxy-Token": proxy.token, "X-Colab-Client-Agent": "colab-cli"},
+                timeout=15,
+            )
+            if r.status_code == 200:
+                kernels = r.json()
+                if isinstance(kernels, list) and kernels:
+                    existing_kernel_id = str(kernels[0].get("id") or "") or None
+        except Exception as exc:
+            log.debug("Could not query existing kernels on %s: %s", chosen.endpoint, exc)
+
         store = StateStore(str(self._config_path))
         store.add(
             SessionState(
@@ -308,9 +325,15 @@ class ColabBridge:
                 variant=getattr(chosen.variant, "name", str(chosen.variant)),
                 accelerator=acc_name,
                 machine_shape=getattr(chosen.machine_shape, "name", str(chosen.machine_shape)),
+                kernel_id=existing_kernel_id,
             )
         )
-        log.info("Attached to live Colab server runtime %s (accelerator=%s)", chosen.endpoint, acc_name)
+        log.info(
+            "Attached to live Colab server runtime %s (accelerator=%s, kernel=%s)",
+            chosen.endpoint,
+            acc_name,
+            existing_kernel_id or "new",
+        )
         return session_name, acc_name
 
     def list_sessions_text(self) -> str:
@@ -546,7 +569,22 @@ if log_p.is_file():
 status = status_p.read_text().strip() if status_p.is_file() else None
 print("__POLL_JSON__:" + json.dumps({{"offset": new_offset, "chunk": chunk, "status": status}}))
 """
-                    poll_out = self.exec_python(session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec)
+                    try:
+                        poll_out = self.exec_python(
+                            session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec
+                        )
+                    except Exception as poll_exc:
+                        if attach_server:
+                            log.warning(
+                                "Poll error on attached server (%s); refreshing token and retrying...",
+                                poll_exc,
+                            )
+                            self.attach_active_server_session(preferred_gpu=gpu, session_name=session_id)
+                            poll_out = self.exec_python(
+                                session_id, poll_code, timeout=self.settings.colab_poll_timeout_sec
+                            )
+                        else:
+                            raise
                     payload: dict[str, Any] = {}
                     for line in poll_out.splitlines():
                         if line.startswith("__POLL_JSON__:"):
