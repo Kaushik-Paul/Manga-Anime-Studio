@@ -1,0 +1,30 @@
+[project]
+name = "studio-video-gen"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch>=2.5.1,<2.9",
+    "torchvision>=0.20.1",
+    "torchaudio>=2.5.1",
+    "diffusers>=0.35.0",
+    "transformers>=4.49,<5.0",
+    "huggingface-hub>=0.34",
+    "accelerate>=1.0",
+    "peft>=0.14",
+    "safetensors>=0.4",
+    "sentencepiece>=0.2",
+    "ftfy>=6.2",
+    "einops>=0.8",
+    "imageio>=2.35",
+    "imageio-ffmpeg>=0.5.1",
+    "av>=13.0",
+    "decord>=0.6.0; sys_platform == 'linux'",
+    "librosa>=0.10",
+    "soundfile>=0.12",
+    "opencv-python-headless>=4.9",
+    "Pillow>=10.0",
+    "numpy>=1.26,<2.3",
+    "pydantic>=2.10",
+    "omegaconf>=2.3",
+    "bitsandbytes>=0.44",
+]
