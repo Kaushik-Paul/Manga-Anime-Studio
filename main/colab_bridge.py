@@ -129,17 +129,19 @@ def _looks_like_refusal(text: str) -> bool:
 
 def _looks_like_capacity_error(text: str) -> bool:
     upper = text.upper()
+    # Note: Do NOT auto-retry HTTP 503 on /tun/m/assign (google-colab-cli #273/#398):
+    # rapid retries on 503 risk triggering Google's outcome=5 account denylist.
+    if "503" in upper or "SERVICE UNAVAILABLE" in upper:
+        return False
     return any(
         marker in upper
         for marker in (
             "CAPACITY",
             "NO BACKEND",
-            "UNAVAILABLE",
             "412",
             "TOO MANY ASSIGNMENTS",
             "QUOTA",
             "TRY AGAIN LATER",
-            "503",
         )
     )
 
@@ -199,12 +201,15 @@ class ColabBridge:
         return env
 
     def _base_cmd(self) -> list[str]:
-        return [
+        cmd = [
             self.colab_bin,
             f"--auth={self.resolved_auth_mode}",
             "--config",
             str(self._config_path),
         ]
+        if os.environ.get("COLAB_CLI_PUBLIC_API", "").strip().lower() in {"1", "true", "on", "yes"}:
+            cmd.append("--public-api")
+        return cmd
 
     def _run_cli(
         self,
@@ -261,7 +266,7 @@ class ColabBridge:
     def provision(
         self,
         session_id: str,
-        gpu: Literal["L4", "A100", "T4"] = "L4",
+        gpu: Literal["L4", "A100", "T4", "G4", "H100"] = "L4",
         *,
         allow_tier_fallback: bool | None = None,
     ) -> str:
@@ -366,7 +371,7 @@ class ColabBridge:
     def run_detached_worker(
         self,
         *,
-        gpu: Literal["L4", "A100", "T4"] = "L4",
+        gpu: Literal["L4", "A100", "T4", "G4", "H100"] = "L4",
         worker_args: list[str],
         extra_uploads: dict[Path, str] | None = None,
         fetch_remote_files: dict[str, Path] | None = None,
@@ -374,12 +379,17 @@ class ColabBridge:
         on_log: Callable[[str], None] | None = None,
         allow_tier_fallback: bool | None = None,
         session_prefix: str = "anime",
+        attach_session_id: str | None = None,
     ) -> RemoteRunResult:
-        """Acquire single-VM lock, boot GPU, upload bundle, run detached worker, poll, fetch, teardown."""
+        """Acquire single-VM lock, boot/attach GPU, upload bundle, run worker, poll, fetch, teardown."""
         with _GLOBAL_VM_LOCK:
             t0 = time.monotonic()
-            session_id = f"{session_prefix}-{gpu.lower()}-{uuid.uuid4().hex[:8]}"
-            assigned_gpu = self.provision(session_id, gpu=gpu, allow_tier_fallback=allow_tier_fallback)
+            if attach_session_id:
+                session_id = attach_session_id
+                assigned_gpu = gpu
+            else:
+                session_id = f"{session_prefix}-{gpu.lower()}-{uuid.uuid4().hex[:8]}"
+                assigned_gpu = self.provision(session_id, gpu=gpu, allow_tier_fallback=allow_tier_fallback)
             fetched: list[str] = []
             log_lines: list[str] = []
 
@@ -504,5 +514,8 @@ print("__POLL_JSON__:" + json.dumps({{"offset": new_offset, "chunk": chunk, "sta
                     artifacts_fetched=fetched,
                 )
             finally:
-                log.info("Tearing down Colab session %s...", session_id)
-                self.stop_session(session_id)
+                if not attach_session_id:
+                    log.info("Tearing down Colab session %s...", session_id)
+                    self.stop_session(session_id)
+                else:
+                    log.info("Detaching from pre-existing session %s (leaving it running).", session_id)

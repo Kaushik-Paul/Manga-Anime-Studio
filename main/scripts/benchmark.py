@@ -49,7 +49,8 @@ def project_cu_per_chapter(wall_sec: float, panels_done: int, cu_per_hour: float
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pack", type=Path, required=True, help="Folder of test pages or ZIP/CBZ archive.")
-    parser.add_argument("--gpu", type=str, default="L4", choices=("L4", "A100", "T4"))
+    parser.add_argument("--gpu", type=str, default="L4", choices=("L4", "A100", "T4", "G4", "H100"))
+    parser.add_argument("--attach-session", type=str, default="", help="Attach to an existing Colab session ID.")
     parser.add_argument("--run-id", type=str, default="")
     parser.add_argument("--stages", type=str, default="s1,s2,s3,s4,s5,s6a,s6b,s7,s8")
     parser.add_argument("--dialogue-backend", type=str, default="echomimic_v3_flash")
@@ -120,6 +121,7 @@ def main() -> None:
                 fetch_remote_files={"/content/run_output.tar.gz": remote_tar},
                 allow_tier_fallback=args.allow_fallback,
                 session_prefix="bench",
+                attach_session_id=args.attach_session or None,
             )
             (run_dir / "remote_worker.log").write_text(res.log_tail, encoding="utf-8")
             if remote_tar.is_file():
