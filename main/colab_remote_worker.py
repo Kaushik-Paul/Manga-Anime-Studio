@@ -143,7 +143,13 @@ def run_stage_subprocess(
     ]
     log.info("Running stage %s via %s: %s", stage, py_bin, " ".join(cmd))
     t0 = time.perf_counter()
-    env = {**os.environ, "PYTHONPATH": str(STUDIO_ROOT), "PYTHONUNBUFFERED": "1"}
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(STUDIO_ROOT),
+        "PYTHONUNBUFFERED": "1",
+        "MPLBACKEND": "Agg",
+        "TOKENIZERS_PARALLELISM": "false",
+    }
     subprocess.run(cmd, env=env, check=True)
     wall = round(time.perf_counter() - t0, 2)
 
