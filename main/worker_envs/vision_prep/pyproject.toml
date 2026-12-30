@@ -21,5 +21,4 @@ dependencies = [
     "shapely>=2.0",
     "sentencepiece>=0.2",
     "onnxruntime-gpu>=1.19",
-    "simple-lama-inpainting>=0.1.2",
 ]
