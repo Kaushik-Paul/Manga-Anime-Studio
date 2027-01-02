@@ -81,27 +81,40 @@ def _load_eval(run_dir: Path) -> dict[str, Any]:
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
 
+def _latest_telemetry(manifest: ChapterManifest) -> list[Any]:
+    """Keep the latest telemetry entry per stage_name in canonical stage order."""
+    by_stage: dict[str, Any] = {}
+    order: list[str] = []
+    for t in manifest.telemetry:
+        if t.stage_name not in by_stage:
+            order.append(t.stage_name)
+        by_stage[t.stage_name] = t
+    return [by_stage[s] for s in order]
+
+
 def _stage_table_md(label: str, manifest: ChapterManifest, cu_rate: float) -> tuple[str, float, float]:
     lines = [
         f"### {label} (`{manifest.job_id}`)",
         "",
-        "| Stage | Variant | Panels | Wall (s) | Peak VRAM (GB) | OOM Rec |",
-        "| :--- | :--- | ---: | ---: | ---: | :---: |",
+        "| Stage | Variant | Panels | Wall (s) | Setup (s) | Peak VRAM (GB) | OOM Rec |",
+        "| :--- | :--- | ---: | ---: | ---: | ---: | :---: |",
     ]
     total_wall = 0.0
     total_setup = 0.0
-    for t in manifest.telemetry:
+    for t in _latest_telemetry(manifest):
         total_wall += t.wall_time_sec
         total_setup += t.setup_time_sec
         lines.append(
             f"| `{t.stage_name}` | `{t.model_variant}` | {t.panels_processed} | "
-            f"{t.wall_time_sec:.1f} | {t.peak_vram_allocated_gb:.2f} | {'Yes' if t.oom_recovered else 'No'} |"
+            f"{t.wall_time_sec:.1f} | {t.setup_time_sec:.1f} | {t.peak_vram_allocated_gb:.2f} | "
+            f"{'Yes' if t.oom_recovered else 'No'} |"
         )
     proj_cu = project_cu_per_chapter(total_wall, len(manifest.panels), cu_rate, setup_sec=total_setup)
     lines.append("")
     lines.append(
-        f"- **Total measured stage time:** `{total_wall:.1f}s` across `{len(manifest.panels)}` panels "
-        f"-> projected **`{proj_cu:.2f} CUs`** per 65-panel chapter (`{cu_rate:.2f} CU/hr`)."
+        f"- **Total measured stage time:** `{total_wall:.1f}s` (setup `{total_setup:.1f}s`) across "
+        f"`{len(manifest.panels)}` panels -> projected **`{proj_cu:.2f} CUs`** per 65-panel chapter "
+        f"(`{cu_rate:.2f} CU/hr`)."
     )
     return "\n".join(lines), total_wall, proj_cu
 
@@ -125,12 +138,16 @@ def compare_run_dirs(
     l4_md, l4_wall, l4_cu = _stage_table_md("Colab L4 Run", m_l4, cu_rate_l4)
     a100_md, a100_wall, a100_cu = _stage_table_md("Colab A100 Run", m_a100, cu_rate_a100)
 
-    # Hybrid projection: S1-S5 on L4 + S6-S7 on A100
-    l4_prep = sum(t.wall_time_sec for t in m_l4.telemetry if t.stage_name in {"s1", "s2", "s3", "s4", "s5"})
-    a100_vid = sum(t.wall_time_sec for t in m_a100.telemetry if t.stage_name in {"s6a", "s6b", "s7"})
+    # Hybrid projection: S1-S5 + S7 on L4 + S6 on A100
+    l4_latest = _latest_telemetry(m_l4)
+    a100_latest = _latest_telemetry(m_a100)
+    l4_prep = sum(t.wall_time_sec for t in l4_latest if t.stage_name in {"s1", "s2", "s3", "s4", "s5", "s7"})
+    l4_prep_setup = sum(t.setup_time_sec for t in l4_latest if t.stage_name in {"s1", "s2", "s3", "s4", "s5", "s7"})
+    a100_vid = sum(t.wall_time_sec for t in a100_latest if t.stage_name in {"s6a", "s6b"})
+    a100_vid_setup = sum(t.setup_time_sec for t in a100_latest if t.stage_name in {"s6a", "s6b"})
     hybrid_cu = round(
-        project_cu_per_chapter(l4_prep, len(m_l4.panels), cu_rate_l4)
-        + project_cu_per_chapter(a100_vid, len(m_a100.panels), cu_rate_a100),
+        project_cu_per_chapter(l4_prep, len(m_l4.panels), cu_rate_l4, setup_sec=l4_prep_setup)
+        + project_cu_per_chapter(a100_vid, len(m_a100.panels), cu_rate_a100, setup_sec=a100_vid_setup),
         3,
     )
     speedup = round(l4_wall / max(0.1, a100_wall), 2)
