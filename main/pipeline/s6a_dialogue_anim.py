@@ -150,10 +150,11 @@ class Wan22S2VRunner:
                     out = torch.cat([out, pad], dim=1)
                 return out.to(out_dtype)
 
+            orig_fa = wan_attn.flash_attention
             wan_attn.flash_attention = _sdpa_flash_fallback
-            import wan.modules.s2v.model_s2v as wan_s2v_model  # type: ignore[import-not-found]
-
-            wan_s2v_model.flash_attention = _sdpa_flash_fallback
+            for mod_name, mod in list(sys.modules.items()):
+                if mod_name.startswith("wan") and getattr(mod, "flash_attention", None) is orig_fa:
+                    mod.flash_attention = _sdpa_flash_fallback  # type: ignore[attr-defined]
 
         import wan  # type: ignore[import-not-found]
         from wan.configs import WAN_CONFIGS  # type: ignore[import-not-found]
@@ -547,10 +548,11 @@ def main() -> None:
                 panel.dialogue_backend_used = args.backend
             except Exception as exc:
                 log.warning(
-                    "Stage 6A %s failed on %s (%s); falling back to Ken Burns.",
+                    "Stage 6A %s failed on %s (%r); falling back to Ken Burns.",
                     args.backend,
                     panel.panel_id,
                     exc,
+                    exc_info=True,
                 )
                 oom_recovered = True
                 render_kenburns_video(
