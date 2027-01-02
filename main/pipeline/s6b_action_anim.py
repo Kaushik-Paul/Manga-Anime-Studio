@@ -162,15 +162,23 @@ def main() -> None:
                 panel.action_backend_used = args.backend
             except RuntimeError as exc:
                 if "out of memory" in str(exc).lower():
-                    log.warning("OOM on %s at %dx%d; retrying at 480p.", panel.panel_id, w, h)
+                    log.warning("OOM on %s at %dx%d; clearing GPU hooks and retrying at 480p.", panel.panel_id, w, h)
                     oom_recovered = True
+                    if hasattr(pipe, "maybe_free_model_hooks"):
+                        pipe.maybe_free_model_hooks()
+                    for comp_name in ("transformer", "transformer_2", "text_encoder", "vae"):
+                        comp = getattr(pipe, comp_name, None)
+                        if comp is not None and hasattr(comp, "to"):
+                            comp.to("cpu")
+                    gc.collect()
                     torch.cuda.empty_cache()
+                    pipe.enable_model_cpu_offload()
                     rw, rh = (832, 480) if w >= h else (480, 832)
                     pil_small = pil_img.resize((rw, rh), Image.Resampling.LANCZOS)
                     with torch.inference_mode():
                         result = pipe(
                             image=pil_small,
-                            prompt=panel.visual_motion_prompt,
+                            prompt=anchored_prompt,
                             negative_prompt=panel.negative_motion_prompt,
                             width=rw,
                             height=rh,
