@@ -250,11 +250,13 @@ def main() -> None:
             if stage not in STAGE_TO_ENV:
                 raise ValueError(f"Unknown stage {stage!r}; valid: {sorted(STAGE_TO_ENV)}")
             if not args.fake:
-                from main.worker_envs.download_weights import evict_models, free_disk_gb
+                from main.worker_envs.download_weights import WEIGHTS_ROOT, evict_models, free_disk_gb
 
-                if stage == "s6a" and free_disk_gb() < 120.0:
+                s6a_key = "wan22_s2v_14b" if args.dialogue_backend == "wan22_s2v_14b" else args.dialogue_backend
+                s6b_key = "wan22_i2v_a14b" if args.action_backend.startswith("wan22_i2v_a14b") else args.action_backend
+                if stage == "s6a" and not (WEIGHTS_ROOT / s6a_key / ".complete").is_file() and free_disk_gb() < 120.0:
                     evict_models(["qwen25_vl_abliterated", "qwen3_vl_abliterated"])
-                elif stage == "s6b" and free_disk_gb() < 145.0:
+                elif stage == "s6b" and not (WEIGHTS_ROOT / s6b_key / ".complete").is_file() and free_disk_gb() < 145.0:
                     evict_models(
                         [
                             "qwen25_vl_abliterated",
@@ -266,7 +268,11 @@ def main() -> None:
                             "wan21_fun_1_3b_inp",
                         ]
                     )
-                elif stage == "s7" and free_disk_gb() < 25.0:
+                elif (
+                    stage == "s7"
+                    and not (WEIGHTS_ROOT / "mmaudio_v2" / ".complete").is_file()
+                    and free_disk_gb() < 25.0
+                ):
                     evict_models(["wan22_i2v_a14b", "wan22_ti2v_5b", "wan22_s2v_14b"])
             extra: list[str] = []
             if args.fake:
