@@ -13,6 +13,7 @@ import argparse
 import gc
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -122,10 +123,11 @@ def _run_wan22_s2v_panel(
         str(out_mp4),
     ]
     if offload:
-        cmd.extend(["--offload_model", "True", "--t5_cpu"])
+        cmd.extend(["--offload_model", "True", "--t5_cpu", "--infer_frames", "48"])
     else:
         cmd.extend(["--offload_model", "False"])
-    subprocess.run(cmd, cwd=str(gen_py.parent), check=True)
+    env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
+    subprocess.run(cmd, cwd=str(gen_py.parent), env=env, check=True)
     return out_mp4
 
 

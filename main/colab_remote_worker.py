@@ -149,6 +149,7 @@ def run_stage_subprocess(
         "PYTHONUNBUFFERED": "1",
         "MPLBACKEND": "Agg",
         "TOKENIZERS_PARALLELISM": "false",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     }
     subprocess.run(cmd, env=env, check=True)
     wall = round(time.perf_counter() - t0, 2)
@@ -171,6 +172,7 @@ def run_stage_subprocess(
         oom_recovered=bool(stage_meta.get("oom_recovered", False)),
         notes=str(stage_meta.get("notes", "")),
     )
+    manifest.telemetry = [t for t in manifest.telemetry if t.stage_name != stage]
     manifest.telemetry.append(telem)
     if stage not in manifest.completed_stages:
         manifest.completed_stages.append(stage)
