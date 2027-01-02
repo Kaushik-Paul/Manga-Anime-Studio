@@ -13,7 +13,6 @@ import argparse
 import gc
 import json
 import logging
-import os
 import subprocess
 import sys
 import time
@@ -81,54 +80,141 @@ def render_kenburns_video(
     return out_mp4
 
 
-def _run_wan22_s2v_panel(
-    panel: PanelRecord,
-    img_path: Path,
-    audio_path: Path,
-    out_mp4: Path,
-    ckpt_dir: Path,
-    offload: bool,
-) -> Path:
-    gen_py = Path("/content/vendor/Wan2.2/generate.py")
-    if not gen_py.is_file():
-        raise FileNotFoundError(f"Wan2.2 repo not bootstrapped at {gen_py}")
-    w, h = panel.target_resolution
-    size_arg = "1024*704" if w >= h else "704*1024"
-    if offload:
-        size_arg = "832*480" if w >= h else "480*832"
-    anchored_prompt = (
-        "Faithful 2D cel-shaded Japanese anime talking scene preserving exact character faces and ink lines, "
-        f"{panel.visual_motion_prompt or 'character speaking expressively with natural lip-sync'}"
-    )
-    cmd = [
-        sys.executable,
-        str(gen_py),
-        "--task",
-        "s2v-14B",
-        "--size",
-        size_arg,
-        "--ckpt_dir",
-        str(ckpt_dir),
-        "--image",
-        str(img_path),
-        "--audio",
-        str(audio_path),
-        "--prompt",
-        anchored_prompt,
-        "--sample_steps",
-        "20",
-        "--start_from_ref",
-        "--convert_model_dtype",
-        "--save_file",
-        str(out_mp4),
-    ]
-    if offload:
-        cmd.extend(["--offload_model", "True", "--t5_cpu", "--infer_frames", "48"])
-    else:
-        cmd.extend(["--offload_model", "False"])
-    env = {**os.environ, "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}
-    subprocess.run(cmd, cwd=str(gen_py.parent), env=env, check=True)
-    return out_mp4
+class Wan22S2VRunner:
+    """In-process Wan2.2-S2V-14B runner: loads weights once and patches SDPA fallback when flash-attn is absent."""
+
+    def __init__(self, ckpt_dir: Path, *, offload: bool = True) -> None:
+        import torch
+
+        repo = Path("/content/vendor/Wan2.2")
+        if not repo.is_dir():
+            raise FileNotFoundError(f"Wan2.2 repo not bootstrapped at {repo}")
+        if str(repo) not in sys.path:
+            sys.path.insert(0, str(repo))
+
+        # Patch wan.modules.attention.flash_attention -> PyTorch native SDPA when flash_attn is unavailable
+        import wan.modules.attention as wan_attn  # type: ignore[import-not-found]
+
+        has_fa = getattr(wan_attn, "FLASH_ATTN_2_AVAILABLE", False) or getattr(
+            wan_attn, "FLASH_ATTN_3_AVAILABLE", False
+        )
+        if not has_fa:
+            log.info("flash_attn not installed; patching Wan2.2 flash_attention -> PyTorch native SDPA.")
+
+            def _sdpa_flash_fallback(
+                q,
+                k,
+                v,
+                q_lens=None,
+                k_lens=None,
+                dropout_p=0.0,
+                softmax_scale=None,
+                q_scale=None,
+                causal=False,
+                window_size=(-1, -1),
+                deterministic=False,
+                dtype=torch.bfloat16,
+                version=None,
+            ):
+                out_dtype = q.dtype
+                q_t = q.to(dtype)
+                k_t = k.to(dtype)
+                v_t = v.to(dtype)
+                if q_scale is not None:
+                    q_t = q_t * q_scale
+                if q_t.shape[0] == 1 and k_lens is not None:
+                    kl = int(k_lens[0].item())
+                    k_t = k_t[:, :kl]
+                    v_t = v_t[:, :kl]
+                ql = int(q_lens[0].item()) if (q_t.shape[0] == 1 and q_lens is not None) else None
+                q_in = q_t[:, :ql] if ql is not None else q_t
+                out = (
+                    torch.nn.functional.scaled_dot_product_attention(
+                        q_in.transpose(1, 2),
+                        k_t.transpose(1, 2),
+                        v_t.transpose(1, 2),
+                        attn_mask=None,
+                        is_causal=causal,
+                        dropout_p=dropout_p,
+                        scale=softmax_scale,
+                    )
+                    .transpose(1, 2)
+                    .contiguous()
+                )
+                if ql is not None and ql < q_t.shape[1]:
+                    pad = torch.zeros(
+                        (1, q_t.shape[1] - ql, out.shape[2], out.shape[3]),
+                        dtype=out.dtype,
+                        device=out.device,
+                    )
+                    out = torch.cat([out, pad], dim=1)
+                return out.to(out_dtype)
+
+            wan_attn.flash_attention = _sdpa_flash_fallback
+            import wan.modules.s2v.model_s2v as wan_s2v_model  # type: ignore[import-not-found]
+
+            wan_s2v_model.flash_attention = _sdpa_flash_fallback
+
+        import wan  # type: ignore[import-not-found]
+        from wan.configs import WAN_CONFIGS  # type: ignore[import-not-found]
+        from wan.utils.utils import save_video  # type: ignore[import-not-found]
+
+        self.cfg = WAN_CONFIGS["s2v-14B"]
+        self.save_video = save_video
+        self.offload = offload
+        self.pipeline = wan.WanS2V(
+            config=self.cfg,
+            checkpoint_dir=str(ckpt_dir),
+            device_id=0,
+            rank=0,
+            t5_fsdp=False,
+            dit_fsdp=False,
+            use_sp=False,
+            t5_cpu=offload,
+            convert_model_dtype=True,
+        )
+
+    def render_panel(self, panel: PanelRecord, img_path: Path, audio_path: Path, out_mp4: Path) -> Path:
+        import torch
+
+        anchored_prompt = (
+            "Faithful 2D cel-shaded Japanese anime talking scene preserving exact character faces and ink lines, "
+            f"{panel.visual_motion_prompt or 'character speaking expressively with natural lip-sync'}"
+        )
+        max_area = (832 * 480) if self.offload else (1024 * 704)
+        video = self.pipeline.generate(
+            input_prompt=anchored_prompt,
+            ref_image_path=str(img_path),
+            audio_path=str(audio_path),
+            enable_tts=False,
+            tts_prompt_audio=None,
+            tts_prompt_text=None,
+            tts_text=None,
+            num_repeat=None,
+            pose_video=None,
+            max_area=max_area,
+            infer_frames=48 if self.offload else 80,
+            shift=3.0,
+            sample_solver="unipc",
+            sampling_steps=20,
+            guide_scale=4.5,
+            seed=43,
+            offload_model=self.offload,
+            init_first_frame=True,
+        )
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        self.save_video(
+            tensor=video[None],
+            save_file=str(out_mp4),
+            fps=self.cfg.sample_fps,
+            nrow=1,
+            normalize=True,
+            value_range=(-1, 1),
+        )
+        del video
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return out_mp4
 
 
 class EchoMimicV3FlashRunner:
@@ -403,6 +489,7 @@ def main() -> None:
     oom_recovered = False
     weights_dir: Path | None = None
     em3_runner: EchoMimicV3FlashRunner | None = None
+    s2v_runner: Wan22S2VRunner | None = None
     offload = True
 
     if not args.fake and args.backend != "kenburns_fallback":
@@ -427,6 +514,8 @@ def main() -> None:
             em3_runner = EchoMimicV3FlashRunner(
                 weights_dir, em3_base_dir, em3_wav2vec_dir, offload=offload
             )
+        elif args.backend == "wan22_s2v_14b":
+            s2v_runner = Wan22S2VRunner(weights_dir, offload=offload)
         setup_sec = round(time.perf_counter() - t_setup, 2)
 
     rendered = 0
@@ -449,8 +538,8 @@ def main() -> None:
             panel.dialogue_backend_used = "kenburns_fallback"
         else:
             try:
-                if args.backend == "wan22_s2v_14b" and weights_dir is not None:
-                    _run_wan22_s2v_panel(panel, img_abs, audio_abs, out_abs, weights_dir, offload=offload)
+                if args.backend == "wan22_s2v_14b" and s2v_runner is not None:
+                    s2v_runner.render_panel(panel, img_abs, audio_abs, out_abs)
                 elif args.backend == "echomimic_v3_flash" and em3_runner is not None:
                     em3_runner.render_panel(panel, img_abs, audio_abs, out_abs)
                 else:
